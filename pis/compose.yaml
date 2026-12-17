@@ -1,0 +1,44 @@
+# Primary PostgreSQL database for this repository.
+#
+# This is the single system of record shared by every service in the repo
+# (APS today; PIS ingestion/analytics and MES tooling later). It can run in
+# two ways:
+#
+#   1. Standalone, from this directory:
+#        docker compose up -d
+#   2. Included by another stack (e.g. ../aps/docker-compose.yaml), which
+#      merges this service into that project so services can reach the
+#      database over the shared `pis_internal` network. Compose `include`
+#      requires Docker Compose >= 2.20.
+#
+# Credentials come from POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB in
+# the .env of the directory compose is invoked from (see .env.example), with
+# the fallbacks below. The schema in ./postgres/init is applied automatically
+# the first time a fresh data volume is initialized.
+
+name: pis
+
+services:
+
+  pis-postgres:
+    image: apache/age:release_PG15_1.6.0
+    container_name: pis-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgresUser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgresPass}
+      POSTGRES_DB: ${POSTGRES_DB:-postgresDB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./postgres/init:/docker-entrypoint-initdb.d
+      - postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - pis_internal
+
+networks:
+  pis_internal:
+    driver: bridge
+
+volumes:
+  postgres-data:

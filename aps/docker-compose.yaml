@@ -1,32 +1,27 @@
-services:
+# APS stack.
+#
+# The primary PostgreSQL database for this repository lives in ../pis and is
+# merged into this project via Compose `include` (requires Docker Compose
+# >= 2.20). `docker compose up -d` therefore starts the database together
+# with the APS services; both read the same POSTGRES_* credentials from this
+# project's .env (see .env.example).
 
-  aps-postgres:
-    image: apache/age:release_PG15_1.6.0
-    container_name: aps-postgres
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-    ports:
-      - "5432:5432"
-    volumes:
-      - ./db_init:/docker-entrypoint-initdb.d
-      - postgres-data:/var/lib/postgresql/data
-    restart: unless-stopped
-    networks:
-      - internal
+include:
+  - ../pis/compose.yaml
+
+services:
 
   aps-backend:
     build: ./aps_backend
     container_name: aps-backend
     environment:
-      - POSTGRES_HOST=aps-postgres
+      - POSTGRES_HOST=pis-postgres
       - POSTGRES_PORT=5432
-      - POSTGRES_USER=${POSTGRES_USER}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER:-postgresUser}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgresPass}
+      - POSTGRES_DB=${POSTGRES_DB:-postgresDB}
     depends_on:
-      - aps-postgres
+      - pis-postgres
     restart: unless-stopped
     develop:
       watch:
@@ -34,6 +29,7 @@ services:
           action: rebuild
     networks:
       - internal
+      - pis_internal
 
   aps-frontend:
     build:
@@ -65,6 +61,3 @@ services:
 networks:
   internal:
     driver: bridge
-
-volumes:
-  postgres-data:
