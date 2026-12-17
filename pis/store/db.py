@@ -50,6 +50,11 @@ class Database:
             with conn.cursor(cursor_factory=factory) as cur:
                 yield cur
 
+    def ping(self) -> None:
+        """Liveness probe: one trivial round-trip. Raises when unreachable."""
+        with self.cursor(dict_rows=False) as cur:
+            cur.execute("SELECT 1")
+
     def ensure_schema(self) -> None:
         """Apply the idempotent PIS schema (store/schema.sql).
 

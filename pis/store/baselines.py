@@ -1,18 +1,15 @@
-"""APS plan capture: freeze the latest successful schedule into ``pis.schedule_baselines``.
+"""Repository for ``pis.schedule_baselines`` — the cached APS plan.
 
-PIS never runs the scheduler — it reads APS's decoupled output snapshot
+PIS never runs the scheduler: it reads APS's decoupled output snapshot
 (``aps.scheduled_tasks`` joined to ``aps.operations`` / ``aps.work_orders`` /
-``aps.scheduling_runs`` over the shared PostgreSQL) and caches it as a
-baseline so variance can always be computed against the plan that was in
-force, even after APS re-runs. The cache is idempotent: the unique key
-``(aps_run_id, operation_id)`` means re-capturing the same run is a no-op.
+``aps.scheduling_runs`` over the shared PostgreSQL) and caches it here so
+variance always has the plan that was in force, even after APS re-runs. The
+unique key ``(aps_run_id, operation_id)`` makes re-capturing a run a no-op.
 """
 
-import logging
+from __future__ import annotations
 
 from store.db import Database
-
-logger = logging.getLogger(__name__)
 
 CAPTURE_SQL = """
 INSERT INTO pis.schedule_baselines
@@ -49,20 +46,17 @@ _SCOPE_COLUMN = {
 }
 
 
-def capture_baselines(db: Database) -> int:
-    """Cache every task of every successful APS run that is not cached yet.
+def capture(db: Database) -> int:
+    """Cache every task of every successful APS run not cached yet.
 
     Returns the number of newly captured baseline rows.
     """
     with db.cursor(dict_rows=False) as cur:
         cur.execute(CAPTURE_SQL)
-        captured = cur.rowcount
-    if captured:
-        logger.info("Captured %d new schedule baseline row(s) from APS", captured)
-    return captured
+        return cur.rowcount
 
 
-def load_baselines(
+def select(
     db: Database,
     scope_type: str | None = None,
     scope_id: str | None = None,

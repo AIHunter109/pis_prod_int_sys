@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from analytics.variance import (  # noqa: E402
+from intelligence.variance import (  # noqa: E402
     compute_variance,
     extract_oee_reference,
     top_downtime_reasons,

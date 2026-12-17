@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from snapshots.service import _representative_oee, make_snapshot_key  # noqa: E402
+from intelligence.snapshots.service import _representative_oee, make_snapshot_key  # noqa: E402
 
 UTC = timezone.utc
 

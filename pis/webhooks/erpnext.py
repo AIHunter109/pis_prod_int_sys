@@ -1,7 +1,8 @@
-"""Outbound, idempotent webhooks to ERPNext.
+"""Outbound, idempotent webhooks to ERPNext (workflow layer — no SQL).
 
 A finalized snapshot is pushed as a ``SNAPSHOT_FINALIZED`` event. Delivery is
-logged in ``pis.erpnext_webhooks`` keyed by a deterministic ``event_id``:
+logged in ``pis.erpnext_webhooks`` (via ``store/webhooks.py``) keyed by a
+deterministic ``event_id``:
 
 - The same snapshot re-frozen produces the same ``event_id``; an already
   ``SENT`` delivery is never repeated (ERPNext stays idempotent under retry).
@@ -20,36 +21,12 @@ import urllib.request
 from datetime import datetime, timezone
 
 from config import Settings, get_settings
+from store import webhooks as webhook_store
 from store.db import Database
 
 logger = logging.getLogger(__name__)
 
 TOPIC = "SNAPSHOT_FINALIZED"
-
-INSERT_LOG_SQL = """
-INSERT INTO pis.erpnext_webhooks
-    (event_id, snapshot_id, target_doctype, target_docname, webhook_topic,
-     request_payload, window_start, window_end, calculated_at, status)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'PENDING')
-ON CONFLICT (event_id) DO NOTHING
-RETURNING id, status, attempt_count
-"""
-
-REFRESH_SQL = """
-UPDATE pis.erpnext_webhooks
-SET request_payload = %s, snapshot_id = %s, window_start = %s, window_end = %s,
-    calculated_at = %s, status = 'PENDING', last_error = NULL
-WHERE event_id = %s AND status <> 'SENT'
-RETURNING id, status, attempt_count
-"""
-
-UPDATE_RESULT_SQL = """
-UPDATE pis.erpnext_webhooks
-SET status = %s, attempt_count = %s, last_attempt_at = NOW(),
-    delivered_at = CASE WHEN %s THEN NOW() ELSE delivered_at END,
-    last_error = %s
-WHERE event_id = %s
-"""
 
 
 def build_payload(event_id: str, snapshot: dict) -> dict:
@@ -119,28 +96,34 @@ def emit_snapshot_webhook(
     event_id = f"{TOPIC}:{snapshot['snapshot_key']}"
     payload = build_payload(event_id, snapshot)
     body = json.dumps(payload)
+    calculated_at = snapshot.get("calculated_at") or datetime.now(timezone.utc)
 
-    with db.cursor() as cur:
-        cur.execute(INSERT_LOG_SQL, (
-            event_id, snapshot["id"], None, None, TOPIC, body,
-            snapshot.get("window_start"), snapshot.get("window_end"),
-            snapshot.get("calculated_at") or datetime.now(timezone.utc),
-        ))
-        row = cur.fetchone()
-        if row is None:
-            # Already logged. Never re-send a SENT delivery; refresh a FAILED
-            # one so the retry carries the latest numbers.
-            cur.execute(REFRESH_SQL, (
-                body, snapshot["id"], snapshot.get("window_start"),
-                snapshot.get("window_end"),
-                snapshot.get("calculated_at") or datetime.now(timezone.utc),
-                event_id,
-            ))
-            row = cur.fetchone()
-        if row is None:
-            return {"event_id": event_id, "emitted": False, "status": "SENT",
-                    "reason": "already delivered; idempotent skip"}
-        row_id, status, attempt_count = row["id"], row["status"], row["attempt_count"]
+    row = webhook_store.insert_pending(
+        db,
+        event_id=event_id,
+        snapshot_id=snapshot["id"],
+        topic=TOPIC,
+        payload=body,
+        window_start=snapshot.get("window_start"),
+        window_end=snapshot.get("window_end"),
+        calculated_at=calculated_at,
+    )
+    if row is None:
+        # Already logged. Never re-send a SENT delivery; refresh a FAILED
+        # one so the retry carries the latest numbers.
+        row = webhook_store.refresh_pending(
+            db,
+            event_id=event_id,
+            snapshot_id=snapshot["id"],
+            payload=body,
+            window_start=snapshot.get("window_start"),
+            window_end=snapshot.get("window_end"),
+            calculated_at=calculated_at,
+        )
+    if row is None:
+        return {"event_id": event_id, "emitted": False, "status": "SENT",
+                "reason": "already delivered; idempotent skip"}
+    status, attempt_count = row["status"], row["attempt_count"]
 
     if status == "SENT":
         return {"event_id": event_id, "emitted": False, "status": "SENT",
@@ -157,8 +140,8 @@ def emit_snapshot_webhook(
 
     attempt = attempt_count + 1
     ok, error = _post(settings.erpnext_webhook_url, payload, settings.erpnext_webhook_timeout_seconds)
-    with db.cursor(dict_rows=False) as cur:
-        cur.execute(UPDATE_RESULT_SQL, ("SENT" if ok else "FAILED", attempt, ok, error, event_id))
+    webhook_store.record_result(db, event_id=event_id, status="SENT" if ok else "FAILED",
+                                attempt_count=attempt, delivered=ok, error=error)
 
     if ok:
         logger.info("Webhook %s delivered to ERPNext", event_id)
@@ -171,13 +154,7 @@ def emit_snapshot_webhook(
 def retry_failed(db: Database, settings: Settings | None = None) -> list[dict]:
     """Re-attempt every FAILED delivery below the attempt limit. Returns a report list."""
     settings = settings or get_settings()
-    with db.cursor() as cur:
-        cur.execute(
-            "SELECT event_id, snapshot_id, request_payload FROM pis.erpnext_webhooks "
-            "WHERE status = 'FAILED' AND attempt_count < %s ORDER BY id",
-            (settings.erpnext_webhook_max_attempts,),
-        )
-        pending = [dict(r) for r in cur.fetchall()]
+    pending = webhook_store.select_retryable(db, settings.erpnext_webhook_max_attempts)
 
     reports = []
     for row in pending:
@@ -185,19 +162,12 @@ def retry_failed(db: Database, settings: Settings | None = None) -> list[dict]:
             reports.append({"event_id": row["event_id"], "emitted": False,
                             "status": "FAILED", "reason": "ERPNEXT_WEBHOOK_URL not configured"})
             continue
-        payload = row["request_payload"]
-        ok, error = _post(settings.erpnext_webhook_url, payload, settings.erpnext_webhook_timeout_seconds)
-        with db.cursor(dict_rows=False) as cur:
-            cur.execute(UPDATE_RESULT_SQL, (
-                "SENT" if ok else "FAILED", row_attempt(db, row["event_id"]) + 1, ok, error, row["event_id"],
-            ))
+        ok, error = _post(settings.erpnext_webhook_url, row["request_payload"],
+                          settings.erpnext_webhook_timeout_seconds)
+        webhook_store.record_result(
+            db, event_id=row["event_id"], status="SENT" if ok else "FAILED",
+            attempt_count=row["attempt_count"] + 1, delivered=ok, error=error,
+        )
         reports.append({"event_id": row["event_id"], "emitted": ok,
                         "status": "SENT" if ok else "FAILED", **({} if ok else {"error": error})})
     return reports
-
-
-def row_attempt(db: Database, event_id: str) -> int:
-    with db.cursor() as cur:
-        cur.execute("SELECT attempt_count FROM pis.erpnext_webhooks WHERE event_id = %s", (event_id,))
-        row = cur.fetchone()
-    return int(row["attempt_count"]) if row else 0
