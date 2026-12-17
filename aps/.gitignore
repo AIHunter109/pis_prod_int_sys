@@ -1,0 +1,165 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# PyInstaller
+#  Usually these files are written by a python script from a template
+#  before PyInstaller builds the exe, so as to inject date/other infos into it.
+*.manifest
+*.spec
+
+# Installer logs
+debug.log
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+.pytest_cache/
+
+# Translations
+*.mo
+*.pot
+
+# Django stuff:
+*.log
+local_settings.py
+db.sqlite3
+
+# Flask stuff:
+instance/
+.webassets-cache
+
+# Scrapy stuff:
+.scrapy
+
+# Sphinx documentation
+docs/_build/
+
+# PyBuilder
+.target/
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# IPython
+profile_default/
+ipython_config.py
+
+# pyenv
+.python-version
+
+# pipenv
+Pipfile.lock
+
+# poetry
+poetry.lock
+
+# mypy
+.mypy_cache/
+.dmypy.json
+
+# Pyre type checker
+.pyre/
+
+# VS Code
+.vscode/
+
+# Docker
+*.pid
+*.seed
+*.pid.lock
+
+
+# Ignore stacks and Frepple data and logs (after moving up)
+stacks/data/
+stacks/logs/
+frepple/apache-logs/
+frepple/frepple-logs/
+
+# Ignore environment files
+stacks/configuration/docker.env
+
+# Ignore backup and restore folders
+stacks/data/backup/
+stacks/data/restore/
+
+# Ignore SSL
+stacks/ssl/
+
+# Ignore git storage
+stacks/git-storage/
+
+# Ignore any other sensitive or generated files
+*.db
+*.sqlite3
+*.log
+*.tmp
+
+# Node-Red sensitive and machine-specific files
+node-red-data/data/flows_cred.json
+node-red-data/data/.config.users.json
+node-red-data/data/.config.users.json.backup
+node-red-data/data/.config.runtime.json
+node-red-data/data/.config.runtime.json.backup
+node-red-data/data/.config.nodes.json
+node-red-data/data/.config.nodes.json.backup
+
+# Node-Red dependencies and temp files
+node-red-data/data/node_modules/
+node-red-data/data/.npm/
+node-red-data/data/package-lock.json
+
+# Optional: backup files (if you don't want to share them)
+node-red-data/data/.flows.json.backup
+
+# Optional: package.json/settings.js if you want users to use their own
+# node-red-data/data/package.json
+# node-red-data/data/settings.js
+
+# Ignore everything in appsmith-stacks
+appsmith-stacks/*
+
+# But do NOT ignore the APS-SchedulerV2 app folder and its contents
+!appsmith-stacks/git-storage/
+!appsmith-stacks/git-storage/6976c2d24364ba686cf28303/
+!appsmith-stacks/git-storage/6976c2d24364ba686cf28303/6976c2d24364ba686cf28307/
+!appsmith-stacks/git-storage/6976c2d24364ba686cf28303/6976c2d24364ba686cf28307/APS-SchedulerV2/
+!appsmith-stacks/git-storage/6976c2d24364ba686cf28303/6976c2d24364ba686cf28307/APS-SchedulerV2/**
+
+.env
+
+node_modules/
+dist/
+.env.local
