@@ -13,7 +13,9 @@ $ProjectName = 'APS Scheduler'
 $ProjectUrl = 'http://aps-schedule.local'
 $ProjectUrlFallback = 'http://localhost'
 $MinDockerVersion = '20.10'
-$MinComposeVersion = '1.29'
+# Compose v2.20+ is required: docker-compose.yaml uses `include` to pull in
+# the shared database definition from ..\pis\compose.yaml.
+$MinComposeVersion = '2.20'
 
 function Log([string]$msg){ Write-Host "${Cyan}[INFO]${NC} $msg"; Add-Content -Path $LogFile -Value "[INFO] $msg" }
 function Success([string]$msg){ Write-Host "${Green}[$([char]0x2713)]${NC} $msg"; Add-Content -Path $LogFile -Value "[OK] $msg" }
@@ -44,12 +46,16 @@ function Ensure-Prereqs{
         if ($dv -and [version]$dv -ge [version]$MinDockerVersion) { Success "Docker $dv" } else { Warn "Docker version seems older than $MinDockerVersion ($dv)" }
     }
 
-    # docker compose (v2) or docker-compose
-    $hasDockerCompose = Test-CommandExists 'docker-compose'
-    $hasDockerComposeV2 = $false
-    try { if ((Get-Command 'docker' -ErrorAction SilentlyContinue)) { $out = & docker compose version 2>&1; if ($out -and -not ($out -match 'command not found')) { $hasDockerComposeV2 = $true } } } catch {}
-    if (-not ($hasDockerCompose -or $hasDockerComposeV2)){
-        ErrorMsg "Docker Compose not found (docker compose or docker-compose)"
+    # docker compose v2 plugin (`include` support requires >= 2.20)
+    $composeVersion = ''
+    try { $composeVersion = (& docker compose version --short) 2>$null } catch { $composeVersion = '' }
+    if (-not $composeVersion){
+        ErrorMsg "Docker Compose v2 not found (docker compose)"
+        $missing += 'docker-compose'
+    } elseif ([version]($composeVersion -replace '^v','') -ge [version]$MinComposeVersion){
+        Success "Docker Compose $composeVersion"
+    } else {
+        Warn "Docker Compose $composeVersion is older than $MinComposeVersion (required for include support)"
         $missing += 'docker-compose'
     }
 
@@ -57,6 +63,8 @@ function Ensure-Prereqs{
     try { & docker info >$null 2>&1; Success 'Docker daemon is running' } catch { ErrorMsg 'Docker daemon not running'; $missing += 'docker-daemon' }
 
     if (-not (Test-Path (Join-Path $ScriptDir 'docker-compose.yaml'))){ ErrorMsg 'docker-compose.yaml missing'; $missing += 'compose-file' } else { Success 'docker-compose.yaml found' }
+
+    if (-not (Test-Path (Join-Path $ScriptDir '..\pis\compose.yaml'))){ ErrorMsg 'pis/compose.yaml (shared database) missing'; $missing += 'db-compose-file' } else { Success 'pis/compose.yaml found' }
 
     if ($missing.Count -gt 0){ ErrorMsg "$($missing.Count) prerequisites missing: $($missing -join ', ')"; throw 'Missing prerequisites' }
     Success 'All prerequisites satisfied'
@@ -107,19 +115,16 @@ function Setup-Hosts{
 function Start-DockerServices{
     Log 'Starting Docker services'
 
-    # Detect which compose command to use
-    $composeCmd = if (Test-CommandExists 'docker-compose') { 'docker-compose' } elseif ((Get-Command docker -ErrorAction SilentlyContinue) -and (& docker compose version 2>&1 -notmatch 'command not found')) { 'docker compose' } else { throw 'No docker compose available' }
-
     # Check for existing containers
-    $existing = & docker ps -a --format '{{.Names}}' 2>$null | Select-String -Pattern 'aps-postgres|aps-backend|aps-frontend|aps-reverse-proxy' -SimpleMatch
+    $existing = & docker ps -a --format '{{.Names}}' 2>$null | Select-String -Pattern 'pis-postgres|aps-backend|aps-frontend|aps-reverse-proxy' -SimpleMatch
     if ($existing){
         Write-Host 'Existing containers detected:'; $existing | ForEach-Object { Write-Host " - $_" }
         $action = Read-Input 'Action: (1) Remove and recreate, (2) Keep and reuse, (3) Cancel?' '2'
         switch ($action){
-            '1' { & $composeCmd down --volumes; }
-            '2' { & $composeCmd start 2>$null -ErrorAction SilentlyContinue; return }
+            '1' { & docker compose down --volumes; }
+            '2' { & docker compose start 2>$null -ErrorAction SilentlyContinue; return }
             '3' { Write-Host 'Cancelled'; exit 0 }
-            default { & $composeCmd start 2>$null -ErrorAction SilentlyContinue; return }
+            default { & docker compose start 2>$null -ErrorAction SilentlyContinue; return }
         }
     }
 
@@ -129,7 +134,7 @@ function Start-DockerServices{
         $OldErrorAction = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
 
-        & cmd.exe /c "$composeCmd up --build -d 2>&1" | Tee-Object -FilePath $LogFile
+        & cmd.exe /c "docker compose up --build -d 2>&1" | Tee-Object -FilePath $LogFile
 
         $ErrorActionPreference = $OldErrorAction
 
@@ -168,7 +173,7 @@ function Check-ServiceHealth{
 function Show-Completion{
     Write-Host "`n${Green}Installation Complete - $ProjectName${NC}`n"
     Write-Host "Access Points:`n  Application: $ProjectUrl`n  Fallback: $ProjectUrlFallback`n  API Docs: $ProjectUrl/docs`n  Database: localhost:5432`n"
-    Write-Host "Useful Commands:`n  View logs: docker-compose logs -f`n  Stop services: docker-compose down`n  Start services: docker-compose up -d`n"
+    Write-Host "Useful Commands:`n  View logs: docker compose logs -f`n  Stop services: docker compose down`n  Start services: docker compose up -d`n"
     Write-Host "Install log: $LogFile`n"
     Start-Process $ProjectUrl -ErrorAction SilentlyContinue
 }

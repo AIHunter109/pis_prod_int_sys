@@ -21,7 +21,9 @@ PROJECT_NAME="APS Scheduler"
 PROJECT_URL="http://aps-schedule.local"
 PROJECT_URL_FALLBACK="http://localhost"
 MIN_DOCKER_VERSION="20.10"
-MIN_COMPOSE_VERSION="1.29"
+# Compose v2.20+ is required: docker-compose.yaml uses `include` to pull in
+# the shared database definition from ../pis/compose.yaml.
+MIN_COMPOSE_VERSION="2.20"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOG_FILE="$SCRIPT_DIR/install.log"
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
@@ -114,17 +116,17 @@ check_prerequisites() {
         fi
     fi
     
-    # Check Docker Compose
-    if ! command_exists docker-compose; then
-        error "Docker Compose is not installed"
+    # Check Docker Compose (v2 plugin; `include` support requires >= 2.20)
+    if ! docker compose version >/dev/null 2>&1; then
+        error "Docker Compose (v2) is not installed"
         info "Please install Docker Compose from: https://docs.docker.com/compose/install/"
         missing_deps=$((missing_deps + 1))
     else
-        local compose_version=$(docker-compose --version | grep -oP 'docker-compose version \K[0-9.]+')
+        local compose_version=$(docker compose version --short 2>/dev/null | sed 's/^v//')
         if version_ge "$compose_version" "$MIN_COMPOSE_VERSION"; then
             success "Docker Compose $compose_version (required: $MIN_COMPOSE_VERSION)"
         else
-            error "Docker Compose version $compose_version is too old (required: $MIN_COMPOSE_VERSION)"
+            error "Docker Compose version $compose_version is too old (required: $MIN_COMPOSE_VERSION for include support)"
             missing_deps=$((missing_deps + 1))
         fi
     fi
@@ -144,6 +146,13 @@ check_prerequisites() {
         missing_deps=$((missing_deps + 1))
     else
         success "docker-compose.yaml found"
+    fi
+
+    if [ ! -f "$SCRIPT_DIR/../pis/compose.yaml" ]; then
+        error "Shared database compose file not found at ../pis/compose.yaml (required by include)"
+        missing_deps=$((missing_deps + 1))
+    else
+        success "Shared database compose file (../pis/compose.yaml) found"
     fi
     
     if [ $missing_deps -gt 0 ]; then
@@ -181,7 +190,7 @@ setup_environment() {
     cp "$SCRIPT_DIR/.env.example" "$SCRIPT_DIR/.env"
     
     # Prompt for database credentials
-    info "Enter database configuration (press Enter for defaults):"
+    info "Enter database configuration for the shared repository database (../pis; press Enter for defaults):"
     local postgres_user=$(read_input "PostgreSQL username" "aps_user")
     local postgres_password=$(read_input "PostgreSQL password" "aps_password")
     local postgres_db=$(read_input "PostgreSQL database name" "apsdb")
@@ -247,18 +256,18 @@ start_docker_services() {
     separator
     
     # Check for existing containers
-    if docker ps -a --format '{{.Names}}' | grep -q "aps-postgres\|aps-backend\|aps-frontend\|aps-reverse-proxy"; then
+    if docker ps -a --format '{{.Names}}' | grep -q "pis-postgres\|aps-backend\|aps-frontend\|aps-reverse-proxy"; then
         warning "Existing containers detected"
         local action=$(read_input "Action: (1) Remove and recreate, (2) Keep and reuse, (3) Cancel?" "2")
         
         case "$action" in
             1)
                 log "Stopping and removing existing containers..."
-                docker-compose down --volumes 2>/dev/null || true
+                docker compose down --volumes 2>/dev/null || true
                 ;;
             2)
                 log "Keeping existing containers..."
-                docker-compose start 2>/dev/null || docker-compose up -d --build
+                docker compose start 2>/dev/null || docker compose up -d --build
                 return
                 ;;
             3)
@@ -267,7 +276,7 @@ start_docker_services() {
                 ;;
             *)
                 warning "Invalid option. Using default (keep and reuse)"
-                docker-compose start 2>/dev/null || docker-compose up -d --build
+                docker compose start 2>/dev/null || docker compose up -d --build
                 return
                 ;;
         esac
@@ -276,11 +285,11 @@ start_docker_services() {
     log "Building and starting Docker containers..."
     log "This may take a few minutes on first run..."
     
-    if docker-compose up --build -d 2>&1 | tee -a "$LOG_FILE"; then
+    if docker compose up --build -d 2>&1 | tee -a "$LOG_FILE"; then
         success "Docker containers started successfully"
     else
         error "Failed to start Docker containers"
-        error "Check logs with: docker-compose logs"
+        error "Check logs with: docker compose logs"
         exit 1
     fi
 }
@@ -318,7 +327,7 @@ check_service_health() {
     separator
     
     # Check PostgreSQL
-    if ! wait_for_service "aps-postgres" "5432"; then
+    if ! wait_for_service "pis-postgres" "5432"; then
         warning "PostgreSQL health check failed (it may still be initializing)"
     fi
     
@@ -367,10 +376,10 @@ show_completion_info() {
     echo
     
     echo -e "${CYAN}Useful Commands:${NC}"
-    echo -e "  View logs:          ${BLUE}docker-compose logs -f${NC}"
-    echo -e "  Stop services:      ${BLUE}docker-compose down${NC}"
-    echo -e "  Start services:     ${BLUE}docker-compose up -d${NC}"
-    echo -e "  Rebuild:            ${BLUE}docker-compose up --build -d${NC}"
+    echo -e "  View logs:          ${BLUE}docker compose logs -f${NC}"
+    echo -e "  Stop services:      ${BLUE}docker compose down${NC}"
+    echo -e "  Start services:     ${BLUE}docker compose up -d${NC}"
+    echo -e "  Rebuild:            ${BLUE}docker compose up --build -d${NC}"
     echo
     
     echo -e "${CYAN}Documentation:${NC}"
@@ -427,19 +436,19 @@ show_troubleshooting_menu() {
     
     case "$choice" in
         1)
-            docker-compose logs -f
+            docker compose logs -f
             ;;
         2)
             echo "Docker status:"
-            docker-compose ps
+            docker compose ps
             echo
-            docker-compose logs --tail=20
+            docker compose logs --tail=20
             pause
             show_troubleshooting_menu
             ;;
         3)
             log "Restarting services..."
-            docker-compose restart
+            docker compose restart
             success "Services restarted"
             pause
             show_troubleshooting_menu
@@ -449,7 +458,7 @@ show_troubleshooting_menu() {
             local confirm=$(read_input "Type 'yes' to confirm" "")
             if [ "$confirm" = "yes" ]; then
                 log "Removing all containers and volumes..."
-                docker-compose down -v
+                docker compose down -v
                 rm "$SCRIPT_DIR/.env"
                 success "All removed. Re-run this script to start fresh."
             else
