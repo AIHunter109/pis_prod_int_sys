@@ -7,7 +7,7 @@ An enterprise-grade scheduling, resource allocation, and graph-based planning sy
 
 ## 🏗️ System Architecture Overview
 
-The application runs as a multi-container Docker stack managed by Docker Compose and routed through an Nginx reverse proxy.
+The application runs as a multi-container Docker stack managed by Docker Compose and routed through an Nginx reverse proxy. The primary PostgreSQL database is shared across the whole repository and defined in [`../pis/compose.yaml`](../pis/compose.yaml); this stack pulls it in via Compose `include`, so a single `docker compose up -d` starts the database together with the APS services (requires Docker Compose >= 2.20).
 
 ```
                    ┌───────────────────────────────┐
@@ -26,7 +26,7 @@ The application runs as a multi-container Docker stack managed by Docker Compose
                                                         ▼
                                             ┌───────────────────────┐
                                             │  PostgreSQL + AGE     │
-                                            │  (aps-postgres:5432)  │
+                                            │  (pis-postgres:5432)  │
                                             └───────────────────────┘
 
 ```
@@ -39,7 +39,7 @@ The application runs as a multi-container Docker stack managed by Docker Compose
 * **`aps-frontend`**: React + Vite SPA providing dashboard views, KPI cards, interactive schedules, and data input forms.
 
 
-* **`aps-postgres`**: PostgreSQL database initialized with Apache AGE extension capabilities, custom schemas, and mock data (`database_mock_data.sql`).
+* **Shared PostgreSQL (`pis-postgres`)**: The repository-wide primary database, defined in [`../pis/compose.yaml`](../pis/compose.yaml) and merged into this stack via Compose `include`. It is initialized with Apache AGE extension capabilities and custom schemas (`../pis/postgres/init/database_schema_init.sql`); development seed data lives in `../pis/postgres/database_mock_data.sql`.
 
 
 * **`nginx.conf`**: Single entry point handling reverse proxying, CORS policy management, and route forwarding.
@@ -52,7 +52,7 @@ The application runs as a multi-container Docker stack managed by Docker Compose
 
 ```text
 .
-├── docker-compose.yaml                 # Multi-container orchestration
+├── docker-compose.yaml                 # Multi-container orchestration (includes ../pis/compose.yaml)
 ├── nginx.conf                          # Reverse proxy configuration
 ├── install.sh                          # Automated installation script for Unix/macOS
 ├── install.ps1                         # Automated installation script for Windows PowerShell
@@ -72,18 +72,19 @@ The application runs as a multi-container Docker stack managed by Docker Compose
 │   ├── package.json                    # Node.js dependencies
 │   └── vite.config.js                  # Vite bundler configuration
 │
-├── db_init/                            # Database Initialization
-│   └── database_schema_init.sql        # Core DDL tables, relationships, and constraints
-│
-├── aps-postgres/                       # Database Data & Scripts
-│   └── database_mock_data.sql          # Seed data for local development
-│
 └── documentations/                     # Specialized Project Documentation
     ├── backend.md                      # Detailed backend & engine architecture
     ├── frontend.md                     # Frontend architecture & page setup guide
     └── master_data_guide.md            # Schema prerequisites & master data guide
 
 ```
+
+> **Database location**: the PostgreSQL service no longer lives in this folder.
+> It is the shared, repository-wide database defined in
+> [`../pis/compose.yaml`](../pis/compose.yaml), with schema initialization in
+> `../pis/postgres/init/database_schema_init.sql` and seed data in
+> `../pis/postgres/database_mock_data.sql`. This stack includes that file, so
+> `docker compose up -d` here still starts everything.
 
 ---
 
@@ -164,7 +165,7 @@ docker compose logs -f
 
 ## 🛠️ Service Architecture & Networking
 
-> **Important**: The Compose services use an `aps-` service naming prefix. If you rename any service key in `docker-compose.yaml`, you must update the matching upstream target in `nginx.conf` and environment host variables.
+> **Important**: The Compose services use an `aps-` service naming prefix; the shared database service `pis-postgres` is defined in `../pis/compose.yaml` and merged into this project via `include`. If you rename any service key, you must update the matching upstream target in `nginx.conf` and environment host variables.
 > 
 > 
 
@@ -173,7 +174,7 @@ docker compose logs -f
 | `aps-reverse-proxy` | `aps-reverse-proxy` | `80` | `http://localhost:80` | Nginx reverse proxy routes |
 | `aps-frontend` | `aps-frontend` | `80` | Internal | Vite build served via Nginx |
 | `aps-backend` | `aps-backend` | `8000` | `http://localhost:8000` | FastAPI engine & REST API |
-| `aps-postgres` | `aps-postgres` | `5432` | `localhost:5432` | PostgreSQL + AGE DB |
+| `pis-postgres` | `pis-postgres` | `5432` | `localhost:5432` | Shared PostgreSQL + AGE DB (defined in `../pis/compose.yaml`) |
 
 ---
 
@@ -212,13 +213,13 @@ npm run dev
 
 ## ❓ Troubleshooting & Common Issues
 
-* **`depends on undefined service "postgres"`**: Ensure all service dependencies in `docker-compose.yaml` use the `aps-` prefix (e.g., `aps-postgres` instead of `postgres`).
+* **`include ... ../pis/compose.yaml: no such file or directory`**: The shared database definition must exist at `../pis/compose.yaml` relative to this folder, and Compose `include` requires Docker Compose >= 2.20. Service dependencies must reference services defined in `docker-compose.yaml` or the included `../pis/compose.yaml` (e.g., `pis-postgres`).
 
 
 * **Hosts file modifications**: On Windows, ensure PowerShell is launched with **Run as Administrator** so `install.ps1` can bind local domain names.
 
 
-* **Port Conflicts**: If port `5432` or `80` is already occupied on your host machine, modify the host binding port in `docker-compose.yaml`.
+* **Port Conflicts**: If port `5432` or `80` is already occupied on your host machine, modify the host binding port in `../pis/compose.yaml` (database) or `docker-compose.yaml` (reverse proxy) respectively.
 
 
 

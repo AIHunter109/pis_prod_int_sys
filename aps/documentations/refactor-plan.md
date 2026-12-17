@@ -245,8 +245,8 @@ aps-frontend/src/
 - [ ] Implement `RunRepository.claim_next()` with `SELECT ... FOR UPDATE SKIP LOCKED`, heartbeat, finish, fail, and stale-requeue.
 - [ ] Add a unit-of-work/session context so scheduling writeback is one transaction.
 - [ ] Delete `db_query_builder.py`, `db_executor.py`, `db_validation.py`, `db_schema.py`, `db_transactions.py`, `repository.py` after parity tests pass.
-- [ ] Create an idempotent seed script from `aps-postgres/database_mock_data.sql`; wire it to a `make seed` target; add shifts/holidays demo rows.
-- [ ] Remove `DROP TABLE` from `db_init/database_schema_init.sql`; init only creates the database/extension; schema is Alembic-owned.
+- [ ] Create an idempotent seed script from `pis/postgres/database_mock_data.sql`; wire it to a `make seed` target; add shifts/holidays demo rows.
+- [ ] Remove `DROP TABLE` from `pis/postgres/init/database_schema_init.sql`; init only creates the database/extension; schema is Alembic-owned.
 - [ ] Repository integration tests against real Postgres (CI service container); upgrade test from the baseline dump.
 
 **Exit gate:** fresh volume migrates and seeds in one command; baseline dump upgrades cleanly; composite-key entities are fully editable/deletable; no connection leaks under a 100-request smoke test.

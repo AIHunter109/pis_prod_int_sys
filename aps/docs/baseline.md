@@ -32,11 +32,18 @@ the initialized database had no application data at capture time. It was created
 with `pg_dump` 15.15 and contains a `\restrict` guard line, so restore it with a
 compatible `psql` (>= 15.15) or remove that line.
 
-The mock data file `aps-postgres/database_mock_data.sql` is **not** mounted by
-`docker-compose.yaml` and was not applied, so no sample business data was
-captured. Wiring an idempotent seed is a later phase (Phase 4).
+The mock data file `aps-postgres/database_mock_data.sql` (now
+`pis/postgres/database_mock_data.sql` after the database moved to `pis/`) is
+**not** mounted by the Compose stack and was not applied, so no sample
+business data was captured. Wiring an idempotent seed is a later phase
+(Phase 4).
 
 ## Reproduce the snapshot
+
+> **Note:** at the baseline commit the database ran as `aps-postgres` inside
+> `aps/docker-compose.yaml`. In the current tree it has moved to
+> `pis/compose.yaml` (service `pis-postgres`); adjust the commands below
+> accordingly when working outside the baseline checkout.
 
 ```bash
 # 1. Check out the baseline
@@ -83,7 +90,7 @@ Known gaps at baseline:
   `operations` table to display resource and work-order details.
 - The solver horizon is hard-coded to 14 days, and timestamps are derived from
   `datetime.now()` at write-back time rather than from a planning anchor.
-- `db_init/database_schema_init.sql` starts by dropping every table.
+- `db_init/database_schema_init.sql` (now `pis/postgres/init/database_schema_init.sql`) starts by dropping every table.
 - No migrations exist; schema changes are destructive.
 
 ## Baseline tests (at capture)
