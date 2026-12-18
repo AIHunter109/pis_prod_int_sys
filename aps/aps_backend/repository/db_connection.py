@@ -1,6 +1,6 @@
 """
 Database connection management.
-Handles connection lifecycle, pooling, and timezone setup.
+Handles connection lifecycle, timezone setup, and the shared-schema search_path.
 """
 
 import os
@@ -53,11 +53,12 @@ class ConnectionManager:
     
     def get_connection(self):
         """
-        Get a new database connection with UTC timezone.
-        
+        Get a new database connection with UTC timezone and the shared
+        ``aps`` search_path.
+
         Returns:
             psycopg2 connection object
-            
+
         Raises:
             psycopg2.Error: If connection fails
         """
@@ -67,6 +68,12 @@ class ConnectionManager:
             conn.autocommit = True
             with conn.cursor() as cur:
                 cur.execute("SET TIME ZONE 'UTC';")
+                # The shared repository database (see pis/postgres/init) keeps
+                # every APS table in the `aps` schema. Without an explicit
+                # search_path, unqualified queries resolve against `public`
+                # and fail with "relation does not exist". `public` stays on
+                # the path for extension/legacy objects.
+                cur.execute("SET search_path TO aps, public;")
             return conn
         except psycopg2.Error as e:
             logger.error("Failed to connect to database: %s", e)

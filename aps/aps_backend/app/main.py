@@ -61,15 +61,48 @@ def health():
     return {"status": "ok"}
 
 
+# Core APS tables whose presence proves the shared database was initialized
+# with pis/postgres/init/database_schema_init.sql (and is queryable through
+# the `aps` search_path set on every connection).
+_REQUIRED_APS_TABLES = (
+    "aps.resources",
+    "aps.operations",
+    "aps.work_orders",
+    "aps.scheduling_runs",
+    "aps.scheduled_tasks",
+)
+
+
 @app.get("/ready", tags=["Health"])
 def ready(conn_manager: ConnectionManager = Depends(get_connection_manager)):
-    """Readiness probe: the API can reach PostgreSQL."""
+    """Readiness probe: the API can reach PostgreSQL and the APS schema exists.
+
+    A bare ``SELECT 1`` only proves connectivity; a wrong database name or a
+    missing schema initialization would still pass it while every real route
+    fails. This probe additionally verifies the APS tables are present.
+    """
     connection = None
     try:
         connection = conn_manager.get_connection()
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
+            checks = " AND ".join(
+                "to_regclass(%s) IS NOT NULL" for _ in _REQUIRED_APS_TABLES
+            )
+            cursor.execute(f"SELECT {checks}", _REQUIRED_APS_TABLES)
+            row = cursor.fetchone()
+        if not row or not row[0]:
+            missing = ", ".join(_REQUIRED_APS_TABLES)
+            logging.warning(
+                "(API) Readiness check failed: APS tables missing (%s)", missing
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Database is not ready: APS schema is not initialized",
+            )
         return {"status": "ready"}
+    except HTTPException:
+        raise
     except Exception as exc:
         logging.warning("(API) Readiness check failed: %s", exc)
         raise HTTPException(status_code=503, detail="Database is not ready") from exc

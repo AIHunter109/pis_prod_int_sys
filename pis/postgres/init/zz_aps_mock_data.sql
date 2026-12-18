@@ -1,6 +1,16 @@
 -- =========================================================================
 -- ADVANCED PLANNING & SCHEDULING (APS) MOCK DATA SEED SCRIPT
 -- =========================================================================
+-- Applied automatically by the postgres entrypoint AFTER
+-- database_schema_init.sql (init scripts run in filename order; the `zz_`
+-- prefix guarantees the seed lands last). Destructive by design: it resets
+-- the APS demo data on every fresh volume.
+--
+-- To re-seed an EXISTING volume manually:
+--   docker compose exec -T pis-postgres \
+--     psql -U postgresUser -d postgresDB < postgres/init/zz_aps_mock_data.sql
+
+SET search_path TO aps, public;
 
 -- Clean out existing data before seeding to prevent primary key duplicates
 -- Tables are truncated in reverse dependency order
@@ -135,6 +145,14 @@ INSERT INTO factory_shifts (resource_id, day_of_week, start_time, end_time) VALU
 ('station_assem_01', 3, '08:00:00', '17:00:00'),
 ('station_assem_01', 4, '08:00:00', '17:00:00'),
 ('station_assem_01', 5, '08:00:00', '17:00:00');
+
+-- =========================================================================
+-- 9b. SEED DEMO FACTORY HOLIDAY (Table: factory_holidays)
+-- =========================================================================
+-- A full-day closure three days out, so calendar-aware runs (APS backend
+-- env INCLUDE_CALENDARS=true) have a holiday blackout inside the horizon.
+INSERT INTO factory_holidays (holiday_date, description) VALUES
+((CURRENT_DATE + INTERVAL '3 days')::date, 'Demo factory closure day');
 
 -- =========================================================================
 -- 10. SEED ACCESS CONTROL SYSTEM USERS (Table: users)
