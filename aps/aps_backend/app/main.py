@@ -4,7 +4,7 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException
@@ -39,6 +39,15 @@ def get_connection_manager(
     return ConnectionManager(_database_config(settings))
 
 
+def _utc_now() -> datetime:
+    """Naive UTC timestamp for run-log stamps (TIMESTAMP columns, UTC sessions).
+
+    Mirrors ``classes.ScheduleCreator._utc_now`` so run registration, pipeline
+    completion, and derived schedule timestamps share one time convention.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def _mark_run_failed(runs_repo: Repository, run_id, error: Exception) -> None:
     if not run_id:
         return
@@ -47,7 +56,7 @@ def _mark_run_failed(runs_repo: Repository, run_id, error: Exception) -> None:
             run_id,
             {
                 "run_status": RunStatus.FAILED.value,
-                "completed_at": datetime.now(),
+                "completed_at": _utc_now(),
                 "log_messages": f"Pipeline failed with error: {error}",
             },
         )
@@ -132,7 +141,7 @@ def run_scheduler_endpoint():
         new_run_list = runs_repo.add(
             data={
                 "run_status": RunStatus.RUNNING.value,
-                "started_at": datetime.now(),
+                "started_at": _utc_now(),
                 "log_messages": "Optimization workflow initiated via API request endpoint.",
             }
         )

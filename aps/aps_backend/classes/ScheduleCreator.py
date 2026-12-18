@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .APSEngine import APSEngine
 from .ProcessNode import ProcessNode
@@ -7,10 +7,26 @@ from .SupplyNode import SupplyNode
 from app.domain.enums import OperationStatus, RunStatus
 from repository import Repository, DatabaseConfig, ConnectionManager
 
-def run(run_id: int | None = None) -> dict:
+
+def _utc_now() -> datetime:
+    """Naive UTC timestamp — the storage convention for TIMESTAMP columns.
+
+    Database sessions run with ``TIME ZONE 'UTC'`` (see ConnectionManager) and
+    schema timestamps are ``TIMESTAMP`` without time zone, so naive UTC keeps
+    every derived wall-clock time unambiguous regardless of server locale.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def run(run_id: int | None = None, planning_start: datetime | None = None) -> dict:
     """
     Orchestrates data extraction, builds the in-memory graph twin,
     executes Google OR-Tools optimization, and saves timestamps back to DB.
+
+    Args:
+        run_id: Optional id of a pre-registered scheduling_runs row to update.
+        planning_start: Minute 0 of the planning timeline (naive UTC).
+            Defaults to the current time; injectable for deterministic tests.
     """
     print("==========================================")
     print("  APS OPTIMIZATION ENGINE PIPELINE START  ")
@@ -104,6 +120,11 @@ def run(run_id: int | None = None) -> dict:
 
     print(f"      Graph ready: {len(process_nodes)} operations, {len(resource_nodes)} resources, {len(supply_nodes)} inventory items loaded.")
 
+    # Minute 0 of the planning timeline (naive UTC). Computed once, before
+    # solving, so every derived wall-clock timestamp — and any calendar or
+    # due-date constraint anchored to it — shares the same instant.
+    baseline_time = planning_start if planning_start is not None else _utc_now()
+
     # STEP 3: EXECUTE MATHEMATICAL OPTIMIZATION
     print("[3/4] Initializing APSEngine (Planning Horizon: 14 Days)...")
     engine = APSEngine(horizon_days=14)
@@ -124,8 +145,6 @@ def run(run_id: int | None = None) -> dict:
 
         print("      Writing optimized timestamps back to the relational database...")
 
-        # Calculate real baseline timestamp for minute 0
-        baseline_time = datetime.now()
         output_summary = {}
 
         insert_batch = []
@@ -185,13 +204,13 @@ def run(run_id: int | None = None) -> dict:
         if run_id:
             runs_log_repo.update(run_id, {
                 "run_status": RunStatus.SUCCESS.value,
-                "completed_at": datetime.now(),
+                "completed_at": _utc_now(),
                 "log_messages": f"Engine successfully optimized snapshot configuration parameters. Generated allocations for {len(process_node_list)} operations."
             })
         else:
             runs_log_repo.add(data={
                 "run_status": RunStatus.SUCCESS.value,
-                "completed_at": datetime.now(),
+                "completed_at": _utc_now(),
                 "log_messages": f"Engine successfully optimized and processed {len(process_node_list)} shop floor operations. Scheduled {len(work_order_ids)} work orders."
             })
 
@@ -204,7 +223,7 @@ def run(run_id: int | None = None) -> dict:
         print(f"\n[!] Pipeline Failed: {result_status}")
         runs_log_repo.add(data={
             "run_status": RunStatus.FAILED.value,
-            "completed_at": datetime.now(),
+            "completed_at": _utc_now(),
             "log_messages": f"Solver Engine optimization failed with output token status: {result_status}"
         })
         raise ValueError(f"APS Optimization Pipeline failed with status code token: {result_status}")
