@@ -82,6 +82,15 @@ with the same `event_id` in the `X-Event-Id` header. Delivery is logged in
 are retried on the next freeze up to `ERPNEXT_WEBHOOK_MAX_ATTEMPTS`. Without
 a URL, snapshots still freeze and deliveries queue as `PENDING`.
 
+The receiver authenticates with `ERPNEXT_WEBHOOK_TOKEN` (`<api_key>:<api_secret>`
+from an ERPNext API user), sent as `Authorization: token <token>`. The
+reference receiver is the `pis_bridge` app in `../mes/repos/pis_bridge`
+(`POST /api/method/pis_bridge.api.receive_snapshot`): it stores each delivery
+as a `PIS Snapshot` document, keyed by `event_id` — repeated deliveries
+(network retries, re-frozen snapshots) update the row instead of duplicating
+it, and malformed deliveries are rejected. Any 2xx counts as `SENT`; anything
+else is `FAILED` and retried.
+
 ## Tests
 
 ```bash

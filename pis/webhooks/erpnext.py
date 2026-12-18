@@ -12,6 +12,11 @@ deterministic ``event_id``:
 
 No webhook URL configured (the default) makes emission a logged no-op:
 snapshots still freeze and serve; the delivery can be pushed later.
+
+Optionally ``ERPNEXT_WEBHOOK_TOKEN`` (an ERPNext API ``key:secret`` pair) is
+sent as ``Authorization: token <token>`` so the receiver — e.g. the
+``pis_bridge`` app's ``receive_snapshot`` endpoint — can authenticate the
+caller. PIS treats any 2xx as ``SENT``; everything else is ``FAILED``.
 """
 
 import json
@@ -63,14 +68,23 @@ def _f(value):
     return float(value) if value is not None else None
 
 
-def _post(url: str, payload: dict, timeout: float) -> tuple[bool, str | None]:
+def build_headers(payload: dict, token: str = "") -> dict:
+    """Request headers for one delivery. ``token`` (an ERPNext API
+    ``key:secret`` pair) adds ``Authorization: token <token>`` when set."""
+    headers = {"Content-Type": "application/json", "X-Event-Id": payload["event_id"]}
+    if token:
+        headers["Authorization"] = f"token {token}"
+    return headers
+
+
+def _post(url: str, payload: dict, timeout: float, token: str = "") -> tuple[bool, str | None]:
     """One HTTP POST. Returns (ok, error_message)."""
     body = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
         url,
         data=body,
         method="POST",
-        headers={"Content-Type": "application/json", "X-Event-Id": payload["event_id"]},
+        headers=build_headers(payload, token),
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -139,7 +153,8 @@ def emit_snapshot_webhook(
                 "reason": f"attempt limit reached ({attempt_count})"}
 
     attempt = attempt_count + 1
-    ok, error = _post(settings.erpnext_webhook_url, payload, settings.erpnext_webhook_timeout_seconds)
+    ok, error = _post(settings.erpnext_webhook_url, payload,
+                      settings.erpnext_webhook_timeout_seconds, settings.erpnext_webhook_token)
     webhook_store.record_result(db, event_id=event_id, status="SENT" if ok else "FAILED",
                                 attempt_count=attempt, delivered=ok, error=error)
 
@@ -163,7 +178,7 @@ def retry_failed(db: Database, settings: Settings | None = None) -> list[dict]:
                             "status": "FAILED", "reason": "ERPNEXT_WEBHOOK_URL not configured"})
             continue
         ok, error = _post(settings.erpnext_webhook_url, row["request_payload"],
-                          settings.erpnext_webhook_timeout_seconds)
+                          settings.erpnext_webhook_timeout_seconds, settings.erpnext_webhook_token)
         webhook_store.record_result(
             db, event_id=row["event_id"], status="SENT" if ok else "FAILED",
             attempt_count=row["attempt_count"] + 1, delivered=ok, error=error,

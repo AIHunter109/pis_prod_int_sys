@@ -10,7 +10,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from schemas import EventBatchIn, FreezeRequest, ProductionEventIn  # noqa: E402
-from webhooks.erpnext import build_payload  # noqa: E402
+from webhooks.erpnext import build_headers, build_payload  # noqa: E402
 
 UTC = timezone.utc
 
@@ -114,3 +114,14 @@ class TestWebhookPayload:
                     "mes_oee_pct": None, "is_finalized": True}
         payload = build_payload("E", snapshot)
         assert payload["snapshot"]["mes_oee_pct"] is None
+
+
+class TestWebhookHeaders:
+    def test_default_headers(self):
+        headers = build_headers({"event_id": "SNAPSHOT_FINALIZED:K"})
+        assert headers == {"Content-Type": "application/json", "X-Event-Id": "SNAPSHOT_FINALIZED:K"}
+
+    def test_token_adds_authorization(self):
+        headers = build_headers({"event_id": "E"}, token="abc123:def456")
+        assert headers["Authorization"] == "token abc123:def456"
+        assert headers["X-Event-Id"] == "E"

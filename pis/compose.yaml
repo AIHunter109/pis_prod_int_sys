@@ -60,6 +60,9 @@ services:
       - POSTGRES_DB=${POSTGRES_DB:-postgresDB}
       # Outbound webhook target in ERPNext; empty (default) disables emission.
       - ERPNEXT_WEBHOOK_URL=${ERPNEXT_WEBHOOK_URL:-}
+      # Optional ERPNext API "key:secret" sent as "Authorization: token <token>"
+      # so the receiver (e.g. the pis_bridge app) can authenticate the caller.
+      - ERPNEXT_WEBHOOK_TOKEN=${ERPNEXT_WEBHOOK_TOKEN:-}
       - ERPNEXT_WEBHOOK_TIMEOUT_SECONDS=${ERPNEXT_WEBHOOK_TIMEOUT_SECONDS:-10}
       - ERPNEXT_WEBHOOK_MAX_ATTEMPTS=${ERPNEXT_WEBHOOK_MAX_ATTEMPTS:-3}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
