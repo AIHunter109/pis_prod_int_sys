@@ -160,12 +160,18 @@ INSERT INTO factory_holidays (holiday_date, description) VALUES
 INSERT INTO users (id, username, password_hash, role) VALUES
 (1, 'admin_planner', '$2b$12$K39pX8LAsdfv019234857ulajskdfh12394857ahskdfj', 'Admin');
 
+-- Explicit ids do NOT advance SERIAL sequences. Sync them so the first
+-- runtime insert cannot collide with (or sort below) the seeded history.
+SELECT setval(pg_get_serial_sequence('aps.users', 'id'), 1);
+
 -- =========================================================================
 -- 11. OPTIONAL: SEED HISTORICAL SCHEDULE RESULTS (Tables: scheduling_runs & scheduled_tasks)
 -- =========================================================================
 -- This establishes a dummy previous successful calculation run so the frontend has starting metrics.
 INSERT INTO scheduling_runs (id, triggered_by, run_status, started_at, completed_at, log_messages) VALUES
 (101, 1, 'Success', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '59 minutes', 'CP-SAT solved successfully. Objective: 0 (No tardy penalty).');
+
+SELECT setval(pg_get_serial_sequence('aps.scheduling_runs', 'id'), 101);
 
 -- Link a simulated schedule snapshot matching the layout run output (from 8:00 AM baseline)
 INSERT INTO scheduled_tasks (run_id, operation_id, optimized_start_minute, optimized_end_minute, scheduled_start_time, scheduled_end_time) VALUES
