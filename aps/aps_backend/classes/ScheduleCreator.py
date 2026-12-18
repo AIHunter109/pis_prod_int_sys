@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
 from .APSEngine import APSEngine
+from .CalendarBuilder import CalendarBuilder
 from .ProcessNode import ProcessNode
 from .ResourceNode import ResourceNode
 from .SupplyNode import SupplyNode
+from app.config import get_settings
 from app.domain.enums import OperationStatus, RunStatus
 from repository import Repository, DatabaseConfig, ConnectionManager
 
@@ -31,6 +33,14 @@ def run(run_id: int | None = None, planning_start: datetime | None = None) -> di
     print("==========================================")
     print("  APS OPTIMIZATION ENGINE PIPELINE START  ")
     print("==========================================")
+
+    settings = get_settings()
+    horizon_days = settings.planning_horizon_days
+
+    # Minute 0 of the planning timeline (naive UTC). Computed once, before
+    # building the graph, so every derived wall-clock timestamp — and any
+    # calendar or due-date constraint anchored to it — shares one instant.
+    baseline_time = planning_start if planning_start is not None else _utc_now()
 
     # STEP 1: INITIALIZE THE REPOSITORY LAYER
     print("[1/4] Connecting to database repository...")
@@ -149,16 +159,28 @@ def run(run_id: int | None = None, planning_start: datetime | None = None) -> di
 
             current_process_node.add_input_material(current_supply_node)
 
+    # E. Apply the factory calendar policy (opt-in via INCLUDE_CALENDARS).
+    #    Shift/holiday rows become per-resource blackout windows fed through
+    #    the engine's existing maintenance-window mechanism, so operations
+    #    cannot span non-working time. Default policy: 24/7 continuum.
+    if settings.include_calendars:
+        shift_rows = Repository("factory_shifts", conn_manager).fetch_all()
+        holiday_rows = Repository("factory_holidays", conn_manager).fetch_all()
+        blackouts = CalendarBuilder(
+            horizon_minutes=horizon_days * 1440,
+            anchor=baseline_time,
+        ).build_blackouts(shift_rows, holiday_rows, list(resource_nodes))
+        for resource_id, windows in blackouts.items():
+            for window_start, window_end in windows:
+                resource_nodes[resource_id].add_maintenance_window(window_start, window_end)
+        total_windows = sum(len(windows) for windows in blackouts.values())
+        print(f"      Calendar policy: {len(blackouts)} resource calendar(s), {total_windows} blackout window(s) over a {horizon_days}-day horizon.")
+
     print(f"      Graph ready: {len(process_nodes)} operations, {len(resource_nodes)} resources, {len(supply_nodes)} inventory items loaded.")
 
-    # Minute 0 of the planning timeline (naive UTC). Computed once, before
-    # solving, so every derived wall-clock timestamp — and any calendar or
-    # due-date constraint anchored to it — shares the same instant.
-    baseline_time = planning_start if planning_start is not None else _utc_now()
-
     # STEP 3: EXECUTE MATHEMATICAL OPTIMIZATION
-    print("[3/4] Initializing APSEngine (Planning Horizon: 14 Days)...")
-    engine = APSEngine(horizon_days=14)
+    print(f"[3/4] Initializing APSEngine (Planning Horizon: {horizon_days} Days)...")
+    engine = APSEngine(horizon_days=horizon_days)
 
     print("      Running Google OR-Tools CP-SAT Solver...")
     process_node_list = list(process_nodes.values())

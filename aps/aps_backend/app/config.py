@@ -6,6 +6,7 @@ Environment variable names are preserved for deployment compatibility:
   ``POSTGRES_PASSWORD``, ``POSTGRES_DB``
 - ``SOLVER_TIME_LIMIT_SECONDS``, ``SOLVER_NUM_WORKERS``,
   ``SOLVER_RANDOM_SEED``, ``PLANNING_HORIZON_DAYS``
+- ``INCLUDE_CALENDARS``, ``INCLUDE_DUE_DATES`` (opt-in Phase 3 policy)
 - ``LOG_LEVEL``
 - ``API_LEGACY_ENABLED``, ``USE_ASYNC_RUNS`` (reserved migration flags)
 
@@ -49,6 +50,11 @@ class Settings(BaseSettings):
     solver_num_workers: int = Field(default=4, ge=1)
     solver_random_seed: int = 0
     planning_horizon_days: int = Field(default=14, ge=1)
+
+    # Opt-in Phase 3 behaviours. Both default to False so the default policy
+    # reproduces the legacy schedule exactly (24/7 continuum, makespan-only).
+    include_calendars: bool = False  # factory_shifts/factory_holidays blackouts
+    include_due_dates: bool = False  # work-order tardiness in the objective
 
     # Operations
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
