@@ -67,6 +67,8 @@ def run(run_id: int | None = None, planning_start: datetime | None = None) -> di
 
     # B. Map the 'operations' table rows into ProcessNode Objects
     process_nodes = {}
+    unassigned_operations = []
+    invalid_resource_assignments = []
     for operation in db_operations:
         # Ignore completed jobs
         if operation.get("status") == OperationStatus.DONE.value:
@@ -79,10 +81,39 @@ def run(run_id: int | None = None, planning_start: datetime | None = None) -> di
         )
         process_nodes[operation["id"]] = node
 
-        # Link the capacity: register ProcessNode to its assigned resource
+        # Link the capacity: register ProcessNode to its assigned resource.
+        # An operation without a usable resource would be solved without any
+        # capacity constraint (it joins no NoOverlap set), silently producing
+        # a plan that is infeasible on the shop floor — so collect every
+        # invalid assignment and fail the run loudly instead.
         assigned_resource_id = operation["assigned_resource_id"]
-        if assigned_resource_id in resource_nodes:
+        if not assigned_resource_id:
+            unassigned_operations.append(operation["id"])
+        elif assigned_resource_id not in resource_nodes:
+            invalid_resource_assignments.append(
+                (operation["id"], assigned_resource_id)
+            )
+        else:
             node.add_compatible_resource(resource_nodes[assigned_resource_id])
+
+    if unassigned_operations or invalid_resource_assignments:
+        problems = []
+        if unassigned_operations:
+            problems.append(
+                "missing assigned_resource_id: "
+                + ", ".join(sorted(unassigned_operations))
+            )
+        if invalid_resource_assignments:
+            problems.append(
+                "assigned_resource_id references a missing or inactive resource: "
+                + ", ".join(
+                    f"{op_id} -> {res_id!r}"
+                    for op_id, res_id in sorted(invalid_resource_assignments)
+                )
+            )
+        raise ValueError(
+            "Cannot build a capacity-feasible schedule — " + "; ".join(problems)
+        )
 
     # C. Add the graph edges using the 'operation_dependencies' table
     for edge in db_dependencies:

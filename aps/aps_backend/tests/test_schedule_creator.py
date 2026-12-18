@@ -168,5 +168,62 @@ class TestScheduleCreatorPipeline(unittest.TestCase):
         self.assertIn(log_payload["run_status"], ["Success", "Running"])
 
 
+    # =====================================================================
+    # TEST CASE 5: UNASSIGNED / INVALID RESOURCE ASSIGNMENTS FAIL LOUDLY
+    # =====================================================================
+    def test_operation_without_resource_assignment_fails_run(self):
+        """An operation with NULL assigned_resource_id must not be solved.
+
+        Regression guard: such an operation joins no NoOverlap set, so the
+        solver used to place it freely and report success for a plan that is
+        infeasible on the shop floor.
+        """
+        mock_resources = [{"id": "Cutting Station Alpha", "resource_type": "Machine", "is_active": True}]
+        mock_operations = [
+            {"id": "row_hash_op101", "work_order_id": "MFG-WO-2026-00001", "sequence_number": 1, "duration_minutes": 45, "assigned_resource_id": None, "status": "Pending"}
+        ]
+
+        repos = self._configure_mock_repository(resources=mock_resources, operations=mock_operations)
+
+        with self.assertRaises(ValueError) as ctx:
+            schedule_creator_run()
+
+        self.assertIn("row_hash_op101", str(ctx.exception))
+        self.assertIn("assigned_resource_id", str(ctx.exception))
+        # Nothing may be written back for a rejected graph.
+        repos["scheduled_tasks"].batch_add.assert_not_called()
+
+    def test_operation_with_unknown_resource_fails_run(self):
+        """An assignment pointing at a nonexistent resource fails the run."""
+        mock_resources = [{"id": "Cutting Station Alpha", "resource_type": "Machine", "is_active": True}]
+        mock_operations = [
+            {"id": "row_hash_op101", "work_order_id": "MFG-WO-2026-00001", "sequence_number": 1, "duration_minutes": 45, "assigned_resource_id": "Ghost Station", "status": "Pending"}
+        ]
+
+        repos = self._configure_mock_repository(resources=mock_resources, operations=mock_operations)
+
+        with self.assertRaises(ValueError) as ctx:
+            schedule_creator_run()
+
+        self.assertIn("row_hash_op101", str(ctx.exception))
+        self.assertIn("Ghost Station", str(ctx.exception))
+        repos["scheduled_tasks"].batch_add.assert_not_called()
+
+    def test_operation_with_inactive_resource_fails_run(self):
+        """An assignment pointing at an inactive resource fails the run."""
+        mock_resources = [{"id": "Retired Station", "resource_type": "Machine", "is_active": False}]
+        mock_operations = [
+            {"id": "row_hash_op101", "work_order_id": "MFG-WO-2026-00001", "sequence_number": 1, "duration_minutes": 45, "assigned_resource_id": "Retired Station", "status": "Pending"}
+        ]
+
+        repos = self._configure_mock_repository(resources=mock_resources, operations=mock_operations)
+
+        with self.assertRaises(ValueError) as ctx:
+            schedule_creator_run()
+
+        self.assertIn("Retired Station", str(ctx.exception))
+        repos["scheduled_tasks"].batch_add.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
