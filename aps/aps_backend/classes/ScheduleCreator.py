@@ -176,6 +176,20 @@ def run(run_id: int | None = None, planning_start: datetime | None = None) -> di
         total_windows = sum(len(windows) for windows in blackouts.values())
         print(f"      Calendar policy: {len(blackouts)} resource calendar(s), {total_windows} blackout window(s) over a {horizon_days}-day horizon.")
 
+    # F. Apply the due-date policy (opt-in via INCLUDE_DUE_DATES). Work-order
+    #    deadlines become tardiness terms in the solver objective, anchored at
+    #    the same UTC planning start as the timeline. Default policy: none.
+    work_order_deadlines = None
+    if settings.include_due_dates:
+        work_order_deadlines = {}
+        for wo_row in work_order_repo.fetch_all():
+            due_date = wo_row.get("due_date")
+            if due_date is not None:
+                work_order_deadlines[wo_row["id"]] = int(
+                    (due_date - baseline_time).total_seconds() // 60
+                )
+        print(f"      Due-date policy: {len(work_order_deadlines)} work-order deadline(s) relative to {baseline_time}.")
+
     print(f"      Graph ready: {len(process_nodes)} operations, {len(resource_nodes)} resources, {len(supply_nodes)} inventory items loaded.")
 
     # STEP 3: EXECUTE MATHEMATICAL OPTIMIZATION
@@ -186,7 +200,9 @@ def run(run_id: int | None = None, planning_start: datetime | None = None) -> di
     process_node_list = list(process_nodes.values())
     resource_node_list = list(resource_nodes.values())
 
-    result_status = engine.build_and_solve(process_node_list, resource_node_list)
+    result_status = engine.build_and_solve(
+        process_node_list, resource_node_list, work_order_deadlines=work_order_deadlines
+    )
 
     # STEP 4: EVALUATE RESULTS AND SAVE
     if result_status == "SUCCESS":

@@ -18,10 +18,21 @@ class APSEngine:
 
     def build_and_solve(self, 
                         process_nodes: List[ProcessNode], 
-                        resource_nodes: List[ResourceNode]) -> str:
+                        resource_nodes: List[ResourceNode],
+                        work_order_deadlines: dict | None = None) -> str:
         """
         Translates the RAM graph into OR-Tools equations, executes the solver,
         and directly mutates the ProcessNodes with their optimized timestamps.
+
+        Args:
+            process_nodes: Operations to schedule.
+            resource_nodes: Resource capacities (incl. any blackout windows).
+            work_order_deadlines: Optional mapping of work-order id -> latest
+                acceptable completion in timeline minutes (keys match
+                ``ProcessNode.job_id``). When provided, the objective
+                minimises total work-order tardiness first and makespan
+                second; work orders without an entry stay unconstrained.
+                When omitted, the legacy makespan-only objective applies.
         """
 
         start_vars = {}
@@ -81,7 +92,44 @@ class APSEngine:
         # We find the latest end time among all process nodes and try to minimize it
         makespan = self.model.NewIntVar(0, self.horizon, "makespan")
         self.model.AddMaxEquality(makespan, list(end_vars.values()))
-        self.model.Minimize(makespan)
+
+        if work_order_deadlines:
+            # Opt-in due-date policy (INCLUDE_DUE_DATES): minimise total
+            # work-order tardiness first, makespan second. The objectives are
+            # scalarised with a weight above the horizon, so one minute of
+            # tardiness always outweighs any makespan gain (lexicographic
+            # ordering without multi-objective solver support).
+            overdue_bound = max([0] + [-d for d in work_order_deadlines.values()])
+            ends_by_work_order: dict = {}
+            for op in process_nodes:
+                ends_by_work_order.setdefault(op.job_id, []).append(end_vars[op.id])
+
+            tardiness_terms = []
+            for work_order_id, wo_ends in ends_by_work_order.items():
+                due_minute = work_order_deadlines.get(work_order_id)
+                if due_minute is None:
+                    continue  # work order without a deadline: unconstrained
+                wo_end = self.model.NewIntVar(0, self.horizon, f"wo_end_{work_order_id}")
+                self.model.AddMaxEquality(wo_end, wo_ends)
+                tardy = self.model.NewIntVar(
+                    0, self.horizon + overdue_bound, f"tardy_{work_order_id}"
+                )
+                self.model.Add(tardy >= wo_end - due_minute)
+                tardiness_terms.append(tardy)
+
+            if tardiness_terms:
+                total_tardiness = self.model.NewIntVar(
+                    0,
+                    len(tardiness_terms) * (self.horizon + overdue_bound),
+                    "total_tardiness",
+                )
+                self.model.Add(total_tardiness == sum(tardiness_terms))
+                weight = self.horizon + 1
+                self.model.Minimize(weight * total_tardiness + makespan)
+            else:
+                self.model.Minimize(makespan)
+        else:
+            self.model.Minimize(makespan)
 
         # PHASE 4: SOLVE AND EXTRACT RESULTS
 

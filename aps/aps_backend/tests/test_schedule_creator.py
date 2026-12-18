@@ -2,7 +2,7 @@
 import os
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 # Force path resolution base to the project root directory
@@ -28,7 +28,7 @@ class TestScheduleCreatorPipeline(unittest.TestCase):
         """Clean up active mock patches after each test execution."""
         patch.stopall()
 
-    def _configure_mock_repository(self, resources=None, materials=None, operations=None, dependencies=None, material_reqs=None, shifts=None, holidays=None):
+    def _configure_mock_repository(self, resources=None, materials=None, operations=None, dependencies=None, material_reqs=None, shifts=None, holidays=None, work_orders=None):
         """Helper to inject isolated data tables into the repository factory."""
         repo_instances = {}
         
@@ -45,7 +45,7 @@ class TestScheduleCreatorPipeline(unittest.TestCase):
                 "factory_shifts": shifts or [],
                 "factory_holidays": holidays or [],
                 "scheduled_tasks": [], # Support decoupled tables
-                "work_orders": [],      # Support decoupled tables
+                "work_orders": work_orders or [],
                 "scheduling_runs": []  # Support logging runs
             }
             mock_repo.fetch_all.return_value = mapping.get(table_name, [])
@@ -304,6 +304,36 @@ class TestScheduleCreatorPipeline(unittest.TestCase):
 
         # Monday closed -> first window is Tuesday 08:00 = 3*1440 + 480.
         self.assertEqual(summary["op_cal_1"]["start_minute"], 3 * 1440 + 480)
+
+
+    # =====================================================================
+    # TEST CASE 7: WORK-ORDER DUE-DATE POLICY (OPT-IN)
+    # =====================================================================
+    def test_due_date_policy_prioritises_urgent_work_order(self):
+        """With INCLUDE_DUE_DATES=true, tight deadlines reorder shared capacity."""
+        from app.config import Settings
+
+        planning_start = datetime(2026, 12, 21, 0, 0)
+        mock_resources = [{"id": "Shared Machine", "resource_type": "Machine", "is_active": True}]
+        mock_operations = [
+            {"id": "op_due_a", "work_order_id": "WO-URGENT", "sequence_number": 1, "duration_minutes": 60, "assigned_resource_id": "Shared Machine", "status": "Pending"},
+            {"id": "op_due_b", "work_order_id": "WO-RELAXED", "sequence_number": 1, "duration_minutes": 60, "assigned_resource_id": "Shared Machine", "status": "Pending"},
+        ]
+        mock_work_orders = [
+            {"id": "WO-URGENT", "due_date": planning_start + timedelta(minutes=30)},
+            {"id": "WO-RELAXED", "due_date": planning_start + timedelta(minutes=2000)},
+        ]
+        self._configure_mock_repository(
+            resources=mock_resources, operations=mock_operations, work_orders=mock_work_orders
+        )
+
+        with patch("classes.ScheduleCreator.get_settings",
+                   return_value=Settings(include_due_dates=True)):
+            summary = schedule_creator_run(planning_start=planning_start)
+
+        # Urgent work order (due in 30 min) must occupy the machine first.
+        self.assertEqual(summary["op_due_a"]["end_minute"], 60)
+        self.assertEqual(summary["op_due_b"]["start_minute"], 60)
 
 
 if __name__ == "__main__":
