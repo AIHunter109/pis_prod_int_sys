@@ -23,6 +23,7 @@ from ingestion.service import ingest_events
 from intelligence.snapshots.service import freeze_and_maybe_emit, get_snapshot, list_snapshots
 from intelligence.summaries.service import build_summary, downtime_summary, oee_reference_summary
 from schemas import EventBatchIn, EventBatchOut, FreezeRequest
+from store import calendar as calendar_store
 from store.db import Database, get_database
 
 app = FastAPI(title="PIS Production Intelligence API")
@@ -52,6 +53,12 @@ def health() -> dict:
         db_state = f"error: {type(exc).__name__}"
     return {"status": "ok" if db_state == "ok" else "degraded", "database": db_state}
 
+@app.get("/api/v1/calendar/shifts", tags=["Operations"],
+         summary="Shared factory shift calendar")
+def calendar_shifts(db: Database = Depends(get_database)) -> dict:
+    shifts = calendar_store.list_shifts(db)
+    return {"count": len(shifts), "shifts": shifts}
+
 
 # --------------------------------------------------------------------------
 # Ingestion (MES / APS / simulator -> PIS)
@@ -67,7 +74,10 @@ def ingest_events_batch(batch: EventBatchIn, db: Database = Depends(get_database
     reports its computed OEE here as ``OEE_REPORTED`` events (PIS stores them
     as a reference metric and never recomputes the formula).
     """
-    accepted, duplicates = ingest_events(db, [event.model_dump() for event in batch.events])
+    try:
+        accepted, duplicates = ingest_events(db, [event.model_dump() for event in batch.events])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return EventBatchOut(
         accepted=accepted,
         duplicates=duplicates,
@@ -89,11 +99,13 @@ def freeze(request: FreezeRequest, db: Database = Depends(get_database)) -> dict
     snapshot (deterministic ``snapshot_key``); an already delivered webhook is
     never re-sent.
     """
-    return freeze_and_maybe_emit(
-        db, request.scope_type, request.scope_id,
-        request.window_start, request.window_end, request.emit_webhook,
-    )
-
+    try:
+        return freeze_and_maybe_emit(
+            db, request.scope_type, request.scope_id,
+            request.window_start, request.window_end, request.emit_webhook,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 @app.get("/api/v1/snapshots", tags=["Snapshots"], summary="List snapshots (newest window first)")
 def list_snapshots_endpoint(
@@ -194,9 +206,9 @@ def schedule_variance(
         resolved_type, resolved_id = _resolve_scope(
             scope_type, work_order_id, operation_id, resource_id, shift_id)
         window_start, window_end = _parse_window(window_start, window_end)
+        return build_summary(db, resolved_type, resolved_id, window_start, window_end)
     except ValueError as exc:
         raise _bad_request(str(exc)) from exc
-    return build_summary(db, resolved_type, resolved_id, window_start, window_end)
 
 
 @app.get("/api/v1/summary/oee-reference", tags=["Summaries"],

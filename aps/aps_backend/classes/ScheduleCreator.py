@@ -164,12 +164,23 @@ def run(run_id: int | None = None, planning_start: datetime | None = None) -> di
     #    the engine's existing maintenance-window mechanism, so operations
     #    cannot span non-working time. Default policy: 24/7 continuum.
     if settings.include_calendars:
-        shift_rows = Repository("factory_shifts", conn_manager).fetch_all()
+        calendar_rows = Repository("shift_calendar", conn_manager).fetch_all()
         holiday_rows = Repository("factory_holidays", conn_manager).fetch_all()
-        blackouts = CalendarBuilder(
-            horizon_minutes=horizon_days * 1440,
-            anchor=baseline_time,
-        ).build_blackouts(shift_rows, holiday_rows, list(resource_nodes))
+        if calendar_rows:
+            break_rows = Repository("shift_breaks", conn_manager).fetch_all()
+            blackouts = CalendarBuilder(
+                horizon_minutes=horizon_days * 1440,
+                anchor=baseline_time,
+            ).build_factory_blackouts(
+                calendar_rows, break_rows, holiday_rows, list(resource_nodes)
+            )
+        else:
+            # Backward compatibility for older databases with only aps.factory_shifts
+            shift_rows = Repository("factory_shifts", conn_manager).fetch_all()
+            blackouts = CalendarBuilder(
+                horizon_minutes=horizon_days * 1440,
+                anchor=baseline_time,
+            ).build_blackouts(shift_rows, holiday_rows, list(resource_nodes))
         for resource_id, windows in blackouts.items():
             for window_start, window_end in windows:
                 resource_nodes[resource_id].add_maintenance_window(window_start, window_end)

@@ -158,6 +158,101 @@ class CalendarBuilder:
             blackouts.append((cursor, self.horizon))
         return blackouts
 
+    def build_factory_blackouts(
+        self,
+        calendar_rows: list[dict],
+        break_rows: list[dict],
+        holiday_rows: list[dict],
+        resource_ids: list[str],
+    ) -> dict[str, list[tuple[int, int]]]:
+        """Factory-wide canonical calendar -> blackout windows per resource.
+
+        ``calendar_rows`` keys: shift_id, name, days_of_week (list[int]),
+        start_time, end_time, active. Every resource follows the same
+        factory-wide shifts. Breaks repeat on every working day of their
+        shift. An empty calendar falls back to 24/7.
+        """
+        active = [row for row in calendar_rows if row.get("active", True)]
+        if not active:
+            return {}
+
+        breaks_by_shift: dict[str, list[tuple[int, int]]] = {}
+        for row in break_rows:
+            shift_id = row.get("shift_id")
+            if shift_id:
+                breaks_by_shift.setdefault(shift_id, []).append(
+                    (_to_minutes(row["start_time"]), _to_minutes(row["end_time"]))
+                )
+
+        holidays = {row["holiday_date"] for row in holiday_rows}
+        last_day = (self.horizon + self._anchor_mod + MINUTES_PER_DAY - 1) // MINUTES_PER_DAY
+
+        working_by_day: dict[int, list[tuple[int, int]]] = {}
+        for day in range(last_day + 1):
+            day_date = self.anchor.date() + timedelta(days=day)
+            if day_date in holidays:
+                working_by_day.pop(day, None)
+                continue
+
+            dow = day_date.isoweekday()
+            for row in active:
+                if dow not in (row.get("days_of_week") or []):
+                    continue
+
+                s = _to_minutes(row["start_time"])
+                e = _to_minutes(row["end_time"])
+                if e <= s:
+                    e += MINUTES_PER_DAY
+
+                pieces = [(s, e)]
+                for bs, be in breaks_by_shift.get(row["shift_id"], []):
+                    if be <= s:
+                        bs += MINUTES_PER_DAY
+                        be += MINUTES_PER_DAY
+                    elif bs < s:
+                        continue
+                    clipped: list[tuple[int, int]] = []
+                    for a, b in pieces:
+                        if be <= a or bs >= b:
+                            clipped.append((a, b))
+                            continue
+                        if a < bs:
+                            clipped.append((a, min(bs, b)))
+                        if be < b:
+                            clipped.append((max(be, a), b))
+                    pieces = clipped
+
+                for a, b in pieces:
+                    if a >= b:
+                        continue
+                    first_end = min(b, MINUTES_PER_DAY)
+                    if a < first_end:
+                        working_by_day.setdefault(day, []).append((a, first_end))
+                    if b > MINUTES_PER_DAY:
+                        working_by_day.setdefault(day + 1, []).append(
+                            (0, b - MINUTES_PER_DAY)
+                        )
+
+        timeline_working: list[tuple[int, int]] = []
+        for day, intervals in working_by_day.items():
+            offset = day * MINUTES_PER_DAY - self._anchor_mod
+            for start, end in intervals:
+                t_start = max(0, offset + start)
+                t_end = min(self.horizon, offset + end)
+                if t_start < t_end:
+                    timeline_working.append((t_start, t_end))
+        timeline_working = self._merge(timeline_working)
+
+        blackouts: list[tuple[int, int]] = []
+        cursor = 0
+        for start, end in timeline_working:
+            if start > cursor:
+                blackouts.append((cursor, start))
+            cursor = max(cursor, end)
+        if cursor < self.horizon:
+            blackouts.append((cursor, self.horizon))
+        return {resource_id: list(blackouts) for resource_id in resource_ids}
+
     @staticmethod
     def _merge(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
         """Sort and merge overlapping/touching intervals."""

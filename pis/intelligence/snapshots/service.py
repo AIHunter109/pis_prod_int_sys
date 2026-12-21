@@ -23,6 +23,7 @@ import logging
 from datetime import datetime
 
 from intelligence import variance
+from store import calendar as calendar_store
 from store import baselines as baseline_store
 from store import events as event_store
 from store import snapshots as snapshot_store
@@ -69,6 +70,14 @@ def freeze_snapshot(
     window_end: datetime,
 ) -> dict:
     """Freeze (or re-freeze) the snapshot for one scope + window. Returns the stored row."""
+    if scope_type == "SHIFT":
+        known = calendar_store.known_shift_ids(db)
+        if scope_id not in known:
+            raise ValueError(
+                f"unknown shift_id {scope_id!r} "
+                f"(known: {', '.join(sorted(known)) or 'none'})"
+            )
+    
     captured = baseline_store.capture(db)
     baselines = baseline_store.select(db, scope_type, scope_id, window_start, window_end)
     events = event_store.select_events(db, scope_type, scope_id, until=window_end)

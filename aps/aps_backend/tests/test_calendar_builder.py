@@ -113,6 +113,43 @@ def test_full_closure_yields_single_all_day_blackout():
     assert result["r1"] == [(0, 1440)]
 
 
+def calendar_shift(shift_id, days, start, end, active=True):
+    return {
+        "shift_id": shift_id,
+        "name": f"Shift {shift_id}",
+        "days_of_week": list(days),
+        "start_time": time(*divmod(start, 60)),
+        "end_time": time(*divmod(end, 60)),
+        "active": active,
+    }
+
+
+def test_factory_calendar_applies_to_every_resource():
+    rows = [calendar_shift("A", WEEKDAYS, 480, 1020)]
+    result = CalendarBuilder(2 * 1440, datetime(2026, 12, 21)).build_factory_blackouts(
+        rows, [], [], ["r1", "r2"]
+    )
+    assert result["r1"] == [(0, 480), (1020, 1920), (2460, 2880)]
+    assert result["r2"] == result["r1"]
+
+
+def test_factory_calendar_break_splits_working_time():
+    rows = [calendar_shift("A", (MON,), 360, 840)]  # 06:00-14:00
+    breaks = [{"shift_id": "A", "start_time": time(9), "end_time": time(9, 15)}]
+    result = CalendarBuilder(1440, datetime(2026, 12, 21)).build_factory_blackouts(
+        rows, breaks, [], ["r1"]
+    )
+    assert result["r1"] == [(0, 360), (540, 555), (840, 1440)]
+
+
+def test_factory_calendar_overnight_shift():
+    rows = [calendar_shift("N", (MON,), 1320, 360)]
+    result = CalendarBuilder(2 * 1440, datetime(2026, 12, 21)).build_factory_blackouts(
+        rows, [], [], ["r1"]
+    )
+    assert result["r1"] == [(0, 1320), (1800, 2880)]
+
+
 if __name__ == "__main__":
     import unittest
 

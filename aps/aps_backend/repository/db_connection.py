@@ -73,7 +73,7 @@ class ConnectionManager:
                 # search_path, unqualified queries resolve against `public`
                 # and fail with "relation does not exist". `public` stays on
                 # the path for extension/legacy objects.
-                cur.execute("SET search_path TO aps, public;")
+                cur.execute("SET search_path TO aps, factory, public;")
             return conn
         except psycopg2.Error as e:
             logger.error("Failed to connect to database: %s", e)

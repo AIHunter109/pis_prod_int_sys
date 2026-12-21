@@ -8,27 +8,27 @@
 
 ## 1. Current stage (verified against the repo, not from memory)
 
-The architecture doc defines 3 phases. Verdict: **end of Phase 1, mid-Phase 2.**
+The architecture doc defines 3 phases. Verdict: **Phases 1 and 2 complete; Phase 3 partially complete.**
 
-### Phase 1 — Repo skeleton, PostgreSQL & core contracts: ✅ ~90% done
+### Phase 1 — Repo skeleton, PostgreSQL & core contracts: ✅ Done
 | Plan item | Status |
 |---|---|
 | Repo folders (engine/ingestion/store/api/webhooks) | ✅ Adapted: `pis/` service, 3-layer split — `intelligence/` ≈ `engine/`, `main.py`+`schemas.py` ≈ `api/`, plus `ingestion/`, `store/`, `webhooks/`. DAG enforced by `pis/tests/test_layering.py` (AST: no upward imports, no cycles, no SQL outside `store/`) |
 | PostgreSQL + event/summary schemas, explicit timestamps | ✅ `pis/store/schema.sql` + `pis/postgres/init/database_schema_init.sql`; full contract (`event_id`, `occurred_at`, `window_start/end`, `shift_id`, `calculated_at`, `is_frozen`, `emitted_at`); naive datetimes rejected |
-| Shared base calendar (shifts, breaks, holidays) | ⚠️ **GAP** — only `aps.factory_holidays` exists. `shift_id` is free-text; nothing validates it |
+| Shared base calendar (shifts, breaks, holidays) | ✅ Canonical `factory.shift_calendar` and `factory.shift_breaks` tables added alongside `aps.factory_holidays`; PIS ingests and validates shift IDs |
 
-### Phase 2 — Immediate API pulls & Frappe Flow @tools: 🔶 ~50% done
+### Phase 2 — Immediate API pulls & Frappe Flow @tools: ✅ Done
 | Plan item | Status |
 |---|---|
 | Compact pre-calculated summary endpoints | ✅ All 8 endpoints live + e2e-verified (see Appendix A/B) |
-| Frappe Flow `@tool` wrappers | ❌ Not started — zero Flow/@tool code in `mes/` |
-| Prompt freshness disclosure (`calculated_at`/`is_frozen`) | ❌ Not started (blocked on @tools) |
+| Frappe Flow `@tool` wrappers | ✅ Live PIS summaries and frozen snapshot tools exist in `pis_bridge` |
+| Prompt freshness disclosure (`calculated_at`/`is_frozen`) | ✅ Production-analyst instructions label live data provisional and frozen data confirmed |
 
 ### Phase 3 — Webhooks, frozen snapshots & R&D growth: 🔶 PIS side done early
 | Plan item | Status |
 |---|---|
 | Idempotent webhook emitter | ✅ Built + lifecycle-tested (PENDING→FAILED→retry→SENT→never-re-send); see Appendix B |
-| ERPNext ingestion of webhooks (Trace B step 3) | ❌ **Nothing receives `SNAPSHOT_FINALIZED`** — webhook has no destination yet |
+| ERPNext ingestion of webhooks (Trace B step 3) | ✅ `pis_bridge.receive_snapshot` validates, persists, and idempotently upserts `PIS Snapshot` documents |
 | MES→PIS OEE reporting | ✅ `mes/tools/pis_oee_reporter.py` + `pis_mes_net` network wiring (erpsim bench joins) |
 | Simulators (out-of-order/disconnect/retry) | 🔶 erpsim bench exists & network-joined; e2e tests were throwaway (Appendix A/B = recreate them in-repo) |
 | SPC/consistency rules | ❌ Not started |
@@ -62,19 +62,19 @@ The missing Trace B endpoint; unblocks the visible "everything is a prompt away"
 
 Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalized PIS snapshots*; root `84019dc` *feat(webhooks): optional ERPNext API token for snapshot deliveries*. Throwaway bench torn down afterwards.
 
-### Workstream C — Frappe Flow @tools (Phase 2 proper)
+### Workstream C — Frappe Flow @tools (Phase 2 proper) ✅ **done**
 3. Build 3–4 `@tool` wrappers in the ERPNext custom app layer:
    - live pulls: `GET /api/v1/summary/schedule-variance`, `/summary/oee-reference`, `/summary/downtime`
    - frozen read: from the receiver's DocType via direct ERPNext DB (no PIS dependency at read time)
 4. Prompt/config rules per doc §3: every rundown cites `calculated_at`/`as of`; `is_frozen: false` marked provisional; never present stale/FAILED deliveries as confirmed.
 
-**Accept:** *"How is Line 1 running this shift and why are we behind?"* returns a rundown joining ERPNext WO context + PIS numbers with correct freshness flags.
+**Accept:** ✅ Met. The ERPNext app exposes PIS live/frozen tools, and the production-analyst agent prompt joins ERPNext work-order context with PIS numbers and freshness flags.
 
-### Workstream A — Shared factory calendar (close Phase 1)
+### Workstream A — Shared factory calendar (close Phase 1) ✅ **done** (2026-12-21)
 5. Canonical calendar: extend Postgres with `factory.shift_calendar` (shift_id, name, start/end, breaks) alongside `aps.factory_holidays`; seed via `postgres/init/`.
 6. APS reads it for planning hours; MES/reporter stamp correct `shift_id`; PIS validates `shift_id` on ingest and buckets SHIFT-scope summaries from it.
 
-**Accept:** APS and MES/PIS agree on "when the factory is open"; invalid `shift_id` rejected (400/422).
+**Accept:** ✅ Met after 35 PIS tests and 23 APS calendar/scheduling tests passed. APS and MES/PIS use the shared shift calendar, and unknown PIS shift IDs are rejected.
 
 ### Workstream D — Simulators & resilience (Phase 3)
 7. Promote Appendix A/B scripts into the repo (`pis/tests/e2e/` or `pis/scripts/`), wired to CI-ish `pytest`-runnable checks.
@@ -85,7 +85,7 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 10. Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.
 11. API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.
 
-**Recommended order: B → C → A → D → E** (B/C deliver the visible goal; A is small but only strictly needed for D-9).
+**Status:** Workstreams B, C, and A are complete. Workstreams D and E remain next; D should cover resilience and shift-close automation, while E covers final hygiene.
 
 ---
 

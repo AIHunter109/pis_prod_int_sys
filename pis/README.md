@@ -36,6 +36,8 @@ APS + PIS schema.
 | `pis.schedule_baselines` | Cached APS plan (latest successful run per operation), captured on demand so variance always has a frozen reference plan. |
 | `pis.intelligence_snapshots` | Frozen variance snapshots per scope+window (`snapshot_key` unique), `mes_oee_pct` reference, `is_finalized` freeze flag. |
 | `pis.erpnext_webhooks` | Outbound delivery log: deterministic `event_id`, PENDING/SENT/FAILED, attempt tracking. |
+| `factory.shift_calendar` | Canonical shared shift definitions: shift ID, name, ISO weekday schedule, UTC start/end times, and active state. |
+| `factory.shift_breaks` | Shared shift break definitions associated with `factory.shift_calendar` for planning blackouts and shift windows. |
 
 ## API (all timestamps are explicit UTC ISO-8601)
 
@@ -49,6 +51,7 @@ APS + PIS schema.
 | `GET /api/v1/summary/schedule-variance` | **Live** (non-frozen) variance for a scope: per-operation planned vs actual times/qty, status counts, downtime Pareto, MES OEE references. Params: one of `work_order_id`/`operation_id`/`resource_id`/`shift_id`, optional `window_start`/`window_end`. |
 | `GET /api/v1/summary/oee-reference` | Latest MES-reported OEE per resource (`resource_id` optional). `null` means MES could not calculate it — PIS never fills it in. |
 | `GET /api/v1/summary/downtime` | Downtime loss Pareto (reason → seconds + share). |
+| `GET /api/v1/calendar/shifts` | Shared factory shift definitions and schedules for APS/MES/PIS calendar alignment. |
 
 These GET endpoints are plain JSON — a Frappe Flow `@tool` calls them over
 HTTP. For a number that must not move, freeze a snapshot and read it back.
@@ -65,8 +68,11 @@ no-op and new numbers land as new events).
 
 ```bash
 MES_BASE_URL=http://localhost:8000 PIS_BASE_URL=http://localhost:8001 \
-    python3 ../mes/tools/pis_oee_reporter.py --days 1
+    PIS_SHIFT_ID=A python3 ../mes/tools/pis_oee_reporter.py --days 1
 ```
+
+Use `--shift-id A` to stamp a shift explicitly for one run, or set
+`PIS_SHIFT_ID=A` to apply the canonical shift ID to all OEE events by default.
 
 ## Webhooks to ERPNext
 

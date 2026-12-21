@@ -8,7 +8,9 @@ here — freezing is the snapshots workflow's job. All persistence goes through
 
 from datetime import datetime, timezone
 
+from intelligence import calendar as calendar_math
 from intelligence import variance
+from store import calendar as calendar_store
 from store import baselines as baseline_store
 from store import events as event_store
 from store.db import Database
@@ -28,6 +30,21 @@ def build_summary(
     window; for key scopes (work order / operation / resource) it is every
     cached plan row for that key.
     """
+    if scope_type == "SHIFT" and scope_id:
+        shifts = calendar_store.list_shifts(db)
+        known = {row["shift_id"] for row in shifts if row.get("active", True)}
+        if scope_id not in known:
+            raise ValueError(
+                f"unknown shift_id {scope_id!r} "
+                f"(known: {', '.join(sorted(known)) or 'none'})"
+            )
+        if window_start is None and window_end is None:
+            resolved = calendar_math.latest_shift_window(
+                shifts, scope_id, datetime.now(timezone.utc)
+            )
+            if resolved:
+                window_start, window_end = resolved
+    
     effective_end = window_end or datetime.now(timezone.utc)
     baselines = baseline_store.select(db, scope_type, scope_id, window_start, window_end)
     events = event_store.select_events(db, scope_type, scope_id, until=effective_end)

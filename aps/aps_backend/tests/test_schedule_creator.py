@@ -28,7 +28,7 @@ class TestScheduleCreatorPipeline(unittest.TestCase):
         """Clean up active mock patches after each test execution."""
         patch.stopall()
 
-    def _configure_mock_repository(self, resources=None, materials=None, operations=None, dependencies=None, material_reqs=None, shifts=None, holidays=None, work_orders=None):
+    def _configure_mock_repository(self, resources=None, materials=None, operations=None, dependencies=None, material_reqs=None, shifts=None, holidays=None, work_orders=None, shift_calendar=None, shift_breaks=None):
         """Helper to inject isolated data tables into the repository factory."""
         repo_instances = {}
         
@@ -46,7 +46,9 @@ class TestScheduleCreatorPipeline(unittest.TestCase):
                 "factory_holidays": holidays or [],
                 "scheduled_tasks": [], # Support decoupled tables
                 "work_orders": work_orders or [],
-                "scheduling_runs": []  # Support logging runs
+                "scheduling_runs": [],  # Support logging runs
+                "shift_calendar": shift_calendar or [],
+                "shift_breaks": shift_breaks or [],
             }
             mock_repo.fetch_all.return_value = mapping.get(table_name, [])
             repo_instances[table_name] = mock_repo
@@ -335,6 +337,36 @@ class TestScheduleCreatorPipeline(unittest.TestCase):
         self.assertEqual(summary["op_due_a"]["end_minute"], 60)
         self.assertEqual(summary["op_due_b"]["start_minute"], 60)
 
+
+    def test_calendar_policy_uses_shared_factory_calendar(self):
+        """The canonical factory.shift_calendar path is preferred when rows exist."""
+        from app.config import Settings
+
+        saturday = datetime(2026, 12, 26)
+        mock_resources = [{"id": "Shifted Machine", "resource_type": "Machine", "is_active": True}]
+        mock_operations = [
+            {"id": "op_cal_1", "work_order_id": "WO-CAL-001", "sequence_number": 1,
+             "duration_minutes": 60, "assigned_resource_id": "Shifted Machine",
+             "status": "Pending"}
+        ]
+        from datetime import time as dtime
+        calendar_rows = [{
+            "shift_id": "A", "name": "Shift A", "days_of_week": [1, 2, 3, 4, 5],
+            "start_time": dtime(8), "end_time": dtime(17), "active": True,
+        }]
+        self._configure_mock_repository(
+            resources=mock_resources,
+            operations=mock_operations,
+            shift_calendar=calendar_rows,
+        )
+
+        with patch("classes.ScheduleCreator.get_settings",
+                   return_value=Settings(include_calendars=True)):
+            summary = schedule_creator_run(planning_start=saturday)
+
+        # Saturday 00:00 -> first working window Monday 08:00.
+        self.assertEqual(summary["op_cal_1"]["start_minute"], 2 * 1440 + 480)
+        self.assertEqual(summary["op_cal_1"]["end_minute"], 2 * 1440 + 540)
 
 if __name__ == "__main__":
     unittest.main()
