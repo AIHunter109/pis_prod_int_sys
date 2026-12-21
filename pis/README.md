@@ -106,3 +106,41 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requiremen
 
 The tests cover the pure variance/OEE/Pareto math, the timestamp contract
 (naive datetimes rejected) and webhook payload shape — no database needed.
+
+Opt-in live HTTP checks require the PIS stack up and `POSTGRES_*` reachable
+on `localhost:5432`. Choose an unused `E2E_DATE` to isolate the seeded APS/MES
+records. Keep webhook emission disabled unless you explicitly intend to send
+to the backend's configured ERPNext webhook URL:
+
+```bash
+PIS_E2E=1 E2E_DATE=2026-12-21 E2E_EMIT_WEBHOOK=false \
+    .venv/bin/python -m pytest tests/ -q
+```
+
+## E2E, replay & shift-close scripts
+
+```bash
+cd pis
+# full HTTP smoke test (safe by default: E2E_EMIT_WEBHOOK=false)
+bash scripts/e2e_smoke.sh
+
+# webhook lifecycle FAILED -> retry -> SENT -> idempotent skip
+python scripts/webhook_lifecycle.py
+
+# shuffled/duplicate replay simulator + store invariants
+python scripts/replay_simulator.py
+
+# preview shift-close actions using the shared calendar
+python scripts/shift_close.py --dry-run
+```
+
+`shift_close.py` reads `GET /api/v1/calendar/shifts`, then freezes each shift
+that ended in the lookback window via `POST /api/v1/snapshots/freeze` with
+`emit_webhook=true`. Existing windows are skipped by default. Preview with
+`--dry-run` before enabling scheduled execution; if an ERPNext webhook URL is
+configured, a real freeze can send a webhook.
+
+Example cron entry (every five minutes, 60-minute lookback):
+
+```cron
+*/5 * * * * cd /path/to/pis_prod_int_sys && python3 pis/scripts/shift_close.py --lookback-minutes 60 >> /var/log/pis-shift-close.log 2>&1

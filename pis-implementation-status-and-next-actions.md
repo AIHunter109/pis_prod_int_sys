@@ -30,7 +30,7 @@ The architecture doc defines 3 phases. Verdict: **Phases 1 and 2 complete; Phase
 | Idempotent webhook emitter | ✅ Built + lifecycle-tested (PENDING→FAILED→retry→SENT→never-re-send); see Appendix B |
 | ERPNext ingestion of webhooks (Trace B step 3) | ✅ `pis_bridge.receive_snapshot` validates, persists, and idempotently upserts `PIS Snapshot` documents |
 | MES→PIS OEE reporting | ✅ `mes/tools/pis_oee_reporter.py` + `pis_mes_net` network wiring (erpsim bench joins) |
-| Simulators (out-of-order/disconnect/retry) | 🔶 erpsim bench exists & network-joined; e2e tests were throwaway (Appendix A/B = recreate them in-repo) |
+| Simulators (out-of-order/disconnect/retry) | ✅ `pis/scripts/e2e_smoke.sh`, `webhook_lifecycle.py`, `replay_simulator.py`, `shift_close.py`; pytest-runnable with `PIS_E2E=1` |
 | SPC/consistency rules | ❌ Not started |
 
 ### Two intentional deviations (record these in the doc — Workstream E)
@@ -76,16 +76,16 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 
 **Accept:** ✅ Met after 35 PIS tests and 23 APS calendar/scheduling tests passed. APS and MES/PIS use the shared shift calendar, and unknown PIS shift IDs are rejected.
 
-### Workstream D — Simulators & resilience (Phase 3)
-7. Promote Appendix A/B scripts into the repo (`pis/tests/e2e/` or `pis/scripts/`), wired to CI-ish `pytest`-runnable checks.
-8. Disconnect/out-of-order replay simulator: reuse reporter's content-hashed `event_id`; fire shuffled + duplicated batches; assert store invariants.
-9. Shift-close automation: scheduler (cron/automation) calling `POST /api/v1/snapshots/freeze` with `emit_webhook=true` at shift boundaries using Workstream A's calendar.
+### Workstream D — Simulators & resilience (Phase 3) ✅ **done** (2026-12-21)
+7. ~~Promote Appendix A/B scripts into the repo (`pis/tests/e2e/` or `pis/scripts/`), wired to CI-ish `pytest`-runnable checks.~~ → `pis/scripts/{e2e_smoke.sh,webhook_lifecycle.py}` + opt-in `PIS_E2E=1` pytest wrappers.
+8. ~~Disconnect/out-of-order replay simulator: reuse reporter's content-hashed `event_id`; fire shuffled + duplicated batches; assert store invariants.~~ → `pis/scripts/replay_simulator.py`.
+9. ~~Shift-close automation: scheduler (cron/automation) calling `POST /api/v1/snapshots/freeze` with `emit_webhook=true` at shift boundaries using Workstream A's calendar.~~ → `pis/scripts/shift_close.py` + cron example in README.
 
 ### Workstream E — Hygiene (parallel, cheap)
 10. Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.
 11. API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.
 
-**Status:** Workstreams B, C, and A are complete. Workstreams D and E remain next; D should cover resilience and shift-close automation, while E covers final hygiene.
+**Status:** Workstreams B, C, A, and D are complete. Workstream E (final hygiene) remains next.
 
 ---
 
