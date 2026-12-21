@@ -39,3 +39,38 @@ def latest_shift_window(
         if window and window[0] <= now_utc:
             return window
     return None
+
+
+def closed_shifts(
+    shifts: list[dict], since: datetime, until: datetime
+) -> list[dict]:
+    """Shift occurrences whose end falls in ``[since, until]`` (UTC).
+
+    Returns dicts with ``shift_id``, ``window_start`` and ``window_end``
+    (UTC-aware datetimes), earliest end first. Overnight shifts belong to the
+    day they start. Naive timestamps are rejected.
+    """
+    if since.tzinfo is None or until.tzinfo is None:
+        raise ValueError("since and until must be timezone-aware")
+    since_utc = since.astimezone(timezone.utc)
+    until_utc = until.astimezone(timezone.utc)
+    if until_utc < since_utc:
+        return []
+
+    active = [row for row in shifts if row.get("active", True)]
+    # A shift that started yesterday may end inside the range.
+    day = since_utc.date() - timedelta(days=1)
+    last_day = until_utc.date()
+    closed: list[dict] = []
+    while day <= last_day:
+        for row in active:
+            window = shift_window_on(active, row["shift_id"], day)
+            if window and since_utc <= window[1] <= until_utc:
+                closed.append({
+                    "shift_id": row["shift_id"],
+                    "window_start": window[0],
+                    "window_end": window[1],
+                })
+        day += timedelta(days=1)
+    closed.sort(key=lambda row: (row["window_end"], row["shift_id"]))
+    return closed

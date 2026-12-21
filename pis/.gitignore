@@ -1,6 +1,7 @@
 # Local environment / credential files
 .env
 .env.local
+.venv
 
 # Python bytecode
 __pycache__/
