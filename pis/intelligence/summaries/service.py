@@ -43,8 +43,10 @@ def build_summary(
     planned_total = sum(r["planned_qty"] for r in variance_rows)
     good_total = sum(r["actual_good_qty"] for r in variance_rows)
 
+    generated_at = datetime.now(timezone.utc).isoformat()
     return {
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": generated_at,
+        "calculated_at": generated_at,
         "is_frozen": False,
         "scope_type": scope_type,
         "scope_id": scope_id,
@@ -66,7 +68,14 @@ def oee_reference_summary(db: Database, resource_id: str | None = None) -> dict:
     MES could not calculate that ratio — PIS never fills them in."""
     events = event_store.select_events(db, "RESOURCE", resource_id)
     references = variance.extract_oee_reference(events, resource_id=resource_id)
-    return {"count": len(references), "references": references}
+    generated_at = datetime.now(timezone.utc).isoformat()
+    return {
+        "generated_at": generated_at,
+        "calculated_at": generated_at,
+        "is_frozen": False,
+        "count": len(references), 
+        "references": references
+    }
 
 
 def downtime_summary(
@@ -81,4 +90,11 @@ def downtime_summary(
         db, "RESOURCE" if resource_id else None, resource_id, until=window_end)
     if window_start:
         events = [e for e in events if e["occurred_at"] >= window_start]
-    return {"limit": limit, "reasons": variance.top_downtime_reasons(events, limit=limit)}
+    generated_at = datetime.now(timezone.utc).isoformat()
+    return {
+        "generated_at": generated_at,
+        "calculated_at": generated_at,
+        "is_frozen": False,
+        "limit": limit, 
+        "reasons": variance.top_downtime_reasons(events, limit=limit)
+    }
