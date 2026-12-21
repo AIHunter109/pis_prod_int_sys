@@ -1,6 +1,16 @@
 -- =========================================================================
 -- ADVANCED PLANNING & SCHEDULING (APS) MOCK DATA SEED SCRIPT
 -- =========================================================================
+-- Applied automatically by the postgres entrypoint AFTER
+-- database_schema_init.sql (init scripts run in filename order; the `zz_`
+-- prefix guarantees the seed lands last). Destructive by design: it resets
+-- the APS demo data on every fresh volume.
+--
+-- To re-seed an EXISTING volume manually:
+--   docker compose exec -T pis-postgres \
+--     psql -U postgresUser -d postgresDB < postgres/init/zz_aps_mock_data.sql
+
+SET search_path TO aps, public;
 
 -- Clean out existing data before seeding to prevent primary key duplicates
 -- Tables are truncated in reverse dependency order
@@ -137,10 +147,22 @@ INSERT INTO factory_shifts (resource_id, day_of_week, start_time, end_time) VALU
 ('station_assem_01', 5, '08:00:00', '17:00:00');
 
 -- =========================================================================
+-- 9b. SEED DEMO FACTORY HOLIDAY (Table: factory_holidays)
+-- =========================================================================
+-- A full-day closure three days out, so calendar-aware runs (APS backend
+-- env INCLUDE_CALENDARS=true) have a holiday blackout inside the horizon.
+INSERT INTO factory_holidays (holiday_date, description) VALUES
+((CURRENT_DATE + INTERVAL '3 days')::date, 'Demo factory closure day');
+
+-- =========================================================================
 -- 10. SEED ACCESS CONTROL SYSTEM USERS (Table: users)
 -- =========================================================================
 INSERT INTO users (id, username, password_hash, role) VALUES
 (1, 'admin_planner', '$2b$12$K39pX8LAsdfv019234857ulajskdfh12394857ahskdfj', 'Admin');
+
+-- Explicit ids do NOT advance SERIAL sequences. Sync them so the first
+-- runtime insert cannot collide with (or sort below) the seeded history.
+SELECT setval(pg_get_serial_sequence('aps.users', 'id'), 1);
 
 -- =========================================================================
 -- 11. OPTIONAL: SEED HISTORICAL SCHEDULE RESULTS (Tables: scheduling_runs & scheduled_tasks)
@@ -148,6 +170,8 @@ INSERT INTO users (id, username, password_hash, role) VALUES
 -- This establishes a dummy previous successful calculation run so the frontend has starting metrics.
 INSERT INTO scheduling_runs (id, triggered_by, run_status, started_at, completed_at, log_messages) VALUES
 (101, 1, 'Success', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '59 minutes', 'CP-SAT solved successfully. Objective: 0 (No tardy penalty).');
+
+SELECT setval(pg_get_serial_sequence('aps.scheduling_runs', 'id'), 101);
 
 -- Link a simulated schedule snapshot matching the layout run output (from 8:00 AM baseline)
 INSERT INTO scheduled_tasks (run_id, operation_id, optimized_start_minute, optimized_end_minute, scheduled_start_time, scheduled_end_time) VALUES

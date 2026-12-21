@@ -39,7 +39,7 @@ The application runs as a multi-container Docker stack managed by Docker Compose
 * **`aps-frontend`**: React + Vite SPA providing dashboard views, KPI cards, interactive schedules, and data input forms.
 
 
-* **Shared PostgreSQL (`pis-postgres`)**: The repository-wide primary database, defined in [`../pis/compose.yaml`](../pis/compose.yaml) and merged into this stack via Compose `include`. It is initialized with Apache AGE extension capabilities and custom schemas (`../pis/postgres/init/database_schema_init.sql`); development seed data lives in `../pis/postgres/database_mock_data.sql`.
+* **Shared PostgreSQL (`pis-postgres`)**: The repository-wide primary database, defined in [`../pis/compose.yaml`](../pis/compose.yaml) and merged into this stack via Compose `include`. It is initialized with Apache AGE extension capabilities and custom schemas (`../pis/postgres/init/database_schema_init.sql`); development seed data lives in `../pis/postgres/init/zz_aps_mock_data.sql` and is applied automatically on fresh volumes (the `zz_` prefix orders it after the schema script).
 
 
 * **`nginx.conf`**: Single entry point handling reverse proxying, CORS policy management, and route forwarding.
@@ -83,8 +83,17 @@ The application runs as a multi-container Docker stack managed by Docker Compose
 > It is the shared, repository-wide database defined in
 > [`../pis/compose.yaml`](../pis/compose.yaml), with schema initialization in
 > `../pis/postgres/init/database_schema_init.sql` and seed data in
-> `../pis/postgres/database_mock_data.sql`. This stack includes that file, so
-> `docker compose up -d` here still starts everything.
+> `../pis/postgres/init/zz_aps_mock_data.sql` (auto-applied, in order, on fresh
+> volumes). This stack includes that file, so `docker compose up -d` here still
+> starts everything. All APS tables live in the `aps` schema; the backend sets
+> `search_path` on every connection, so unqualified queries work as expected.
+>
+> **Credentials**: `aps/.env` (git-ignored) must match the shared database —
+> use the same `POSTGRES_*` values as `../pis/.env` (see the defaults in
+> `../pis/compose.yaml`; `POSTGRES_DB=postgresDB` out of the box). A stale
+> `POSTGRES_DB` (e.g. a former APS-private database name) makes every route
+> fail while `/health` stays green; `/ready` verifies the `aps` schema to
+> catch this.
 
 ---
 

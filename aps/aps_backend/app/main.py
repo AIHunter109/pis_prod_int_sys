@@ -4,7 +4,7 @@
 """
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException
@@ -39,6 +39,15 @@ def get_connection_manager(
     return ConnectionManager(_database_config(settings))
 
 
+def _utc_now() -> datetime:
+    """Naive UTC timestamp for run-log stamps (TIMESTAMP columns, UTC sessions).
+
+    Mirrors ``classes.ScheduleCreator._utc_now`` so run registration, pipeline
+    completion, and derived schedule timestamps share one time convention.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 def _mark_run_failed(runs_repo: Repository, run_id, error: Exception) -> None:
     if not run_id:
         return
@@ -47,7 +56,7 @@ def _mark_run_failed(runs_repo: Repository, run_id, error: Exception) -> None:
             run_id,
             {
                 "run_status": RunStatus.FAILED.value,
-                "completed_at": datetime.now(),
+                "completed_at": _utc_now(),
                 "log_messages": f"Pipeline failed with error: {error}",
             },
         )
@@ -61,15 +70,48 @@ def health():
     return {"status": "ok"}
 
 
+# Core APS tables whose presence proves the shared database was initialized
+# with pis/postgres/init/database_schema_init.sql (and is queryable through
+# the `aps` search_path set on every connection).
+_REQUIRED_APS_TABLES = (
+    "aps.resources",
+    "aps.operations",
+    "aps.work_orders",
+    "aps.scheduling_runs",
+    "aps.scheduled_tasks",
+)
+
+
 @app.get("/ready", tags=["Health"])
 def ready(conn_manager: ConnectionManager = Depends(get_connection_manager)):
-    """Readiness probe: the API can reach PostgreSQL."""
+    """Readiness probe: the API can reach PostgreSQL and the APS schema exists.
+
+    A bare ``SELECT 1`` only proves connectivity; a wrong database name or a
+    missing schema initialization would still pass it while every real route
+    fails. This probe additionally verifies the APS tables are present.
+    """
     connection = None
     try:
         connection = conn_manager.get_connection()
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
+            checks = " AND ".join(
+                "to_regclass(%s) IS NOT NULL" for _ in _REQUIRED_APS_TABLES
+            )
+            cursor.execute(f"SELECT {checks}", _REQUIRED_APS_TABLES)
+            row = cursor.fetchone()
+        if not row or not row[0]:
+            missing = ", ".join(_REQUIRED_APS_TABLES)
+            logging.warning(
+                "(API) Readiness check failed: APS tables missing (%s)", missing
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Database is not ready: APS schema is not initialized",
+            )
         return {"status": "ready"}
+    except HTTPException:
+        raise
     except Exception as exc:
         logging.warning("(API) Readiness check failed: %s", exc)
         raise HTTPException(status_code=503, detail="Database is not ready") from exc
@@ -99,7 +141,7 @@ def run_scheduler_endpoint():
         new_run_list = runs_repo.add(
             data={
                 "run_status": RunStatus.RUNNING.value,
-                "started_at": datetime.now(),
+                "started_at": _utc_now(),
                 "log_messages": "Optimization workflow initiated via API request endpoint.",
             }
         )

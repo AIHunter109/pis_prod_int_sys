@@ -1,20 +1,27 @@
-# Primary PostgreSQL database for this repository.
+# Primary PostgreSQL database + PIS backend for this repository.
 #
-# This is the single system of record shared by every service in the repo
-# (APS today; PIS ingestion/analytics and MES tooling later). It can run in
-# two ways:
+# This is the single system of record shared by every service in the repo:
+# APS (plan input), PIS (ingestion / variance / snapshots / webhooks) and MES
+# (shop-floor events + reported OEE). It can run in two ways:
 #
 #   1. Standalone, from this directory:
-#        docker compose up -d
+#        docker compose up -d            (postgres + pis-backend on :8001)
 #   2. Included by another stack (e.g. ../aps/docker-compose.yaml), which
-#      merges this service into that project so services can reach the
-#      database over the shared `pis_internal` network. Compose `include`
+#      merges these services into that project. Compose `include`
 #      requires Docker Compose >= 2.20.
+#
+# The `pis_mes_net` network has a FIXED name (not project-prefixed) so every
+# stack can join the same network: APS includes this file; the MES simulator
+# (../mes/sim/docker-compose.yml) joins `pis_mes_net` as an external network,
+# letting the MES bench reach `pis-backend:8000` and `pis-postgres:5432` by
+# container name. Start this stack (or `docker network create pis_mes_net`)
+# before the MES simulator.
 #
 # Credentials come from POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB in
 # the .env of the directory compose is invoked from (see .env.example), with
 # the fallbacks below. The schema in ./postgres/init is applied automatically
-# the first time a fresh data volume is initialized.
+# the first time a fresh data volume is initialized; pis-backend also applies
+# its own idempotent schema (store/schema.sql) on every start.
 
 name: pis
 
@@ -32,12 +39,46 @@ services:
     volumes:
       - ./postgres/init:/docker-entrypoint-initdb.d
       - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
     restart: unless-stopped
     networks:
-      - pis_internal
+      - pis_mes_net
+
+  pis-backend:
+    build: .
+    container_name: pis-backend
+    environment:
+      - POSTGRES_HOST=pis-postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER:-postgresUser}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgresPass}
+      - POSTGRES_DB=${POSTGRES_DB:-postgresDB}
+      # Outbound webhook target in ERPNext; empty (default) disables emission.
+      - ERPNEXT_WEBHOOK_URL=${ERPNEXT_WEBHOOK_URL:-}
+      # Optional ERPNext API "key:secret" sent as "Authorization: token <token>"
+      # so the receiver (e.g. the pis_bridge app) can authenticate the caller.
+      - ERPNEXT_WEBHOOK_TOKEN=${ERPNEXT_WEBHOOK_TOKEN:-}
+      - ERPNEXT_WEBHOOK_TIMEOUT_SECONDS=${ERPNEXT_WEBHOOK_TIMEOUT_SECONDS:-10}
+      - ERPNEXT_WEBHOOK_MAX_ATTEMPTS=${ERPNEXT_WEBHOOK_MAX_ATTEMPTS:-3}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    ports:
+      - "8001:8000"
+    depends_on:
+      pis-postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - pis_mes_net
 
 networks:
-  pis_internal:
+  pis_mes_net:
+    # Fixed name shared across Compose projects (aps include, erpsim join).
+    name: pis_mes_net
     driver: bridge
 
 volumes:

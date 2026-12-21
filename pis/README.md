@@ -1,0 +1,108 @@
+# PIS — Production Intelligence System
+
+PIS turns the repo's three systems into one feedback loop: **APS** plans,
+**MES** executes (and owns the OEE formula), **PIS** correlates the two.
+
+PIS deliberately does **not** recompute OEE. MES reports it; PIS stores the
+report as a reference metric (`mes_oee_pct`) next to schedule-vs-actual
+variance, freezes window/shift snapshots, serves summaries to Frappe Flow
+`@tools`, and pushes finalized snapshots to ERPNext over idempotent webhooks.
+
+## Run
+
+```bash
+# from this directory (postgres + backend):
+docker compose up -d --build          # backend on http://localhost:8001
+
+# or as part of the APS stack (compose `include`, needs Compose >= 2.20):
+docker compose -f ../aps/docker-compose.yaml up -d
+```
+
+The shared network `pis_mes_net` has a fixed name, so the MES simulator
+(`../mes/sim/docker-compose.yml`) joins it too and its bench reaches
+`http://pis-backend:8000` by container name. Start this stack (or
+`docker network create pis_mes_net`) before the simulator.
+
+Configuration: see `.env.example` (`POSTGRES_*`, `ERPNEXT_WEBHOOK_URL`, ...).
+On every start the backend applies `store/schema.sql` idempotently — existing
+data is never touched. `postgres/init/` seeds a fresh volume with the full
+APS + PIS schema.
+
+## What it stores
+
+| Table | Purpose |
+| --- | --- |
+| `pis.production_events` | Idempotent event log (`event_id` unique). MES `OEE_REPORTED`, job start/complete, downtime. Explicit timestamps: `occurred_at`, `window_start`/`window_end`, `shift_id`. |
+| `pis.schedule_baselines` | Cached APS plan (latest successful run per operation), captured on demand so variance always has a frozen reference plan. |
+| `pis.intelligence_snapshots` | Frozen variance snapshots per scope+window (`snapshot_key` unique), `mes_oee_pct` reference, `is_finalized` freeze flag. |
+| `pis.erpnext_webhooks` | Outbound delivery log: deterministic `event_id`, PENDING/SENT/FAILED, attempt tracking. |
+| `factory.shift_calendar` | Canonical shared shift definitions: shift ID, name, ISO weekday schedule, UTC start/end times, and active state. |
+| `factory.shift_breaks` | Shared shift break definitions associated with `factory.shift_calendar` for planning blackouts and shift windows. |
+
+## API (all timestamps are explicit UTC ISO-8601)
+
+| Method & path | What it does |
+| --- | --- |
+| `GET /api/v1/health` | Liveness + database reachability. |
+| `POST /api/v1/events` | Batch-ingest events (max 1000). Dedup by `event_id`; replays are counted, never double-stored. |
+| `POST /api/v1/snapshots/freeze` | Freeze one scope (`WORK_ORDER`/`OPERATION`/`RESOURCE`/`SHIFT`/`WINDOW`) over a window: captures APS baselines, computes variance, stores the MES OEE reference, sets `is_finalized`, optionally emits the webhook. Re-freezing the same scope+window updates the same snapshot; a delivered webhook is never re-sent. |
+| `GET /api/v1/snapshots` | List frozen snapshots (filter `scope_type`, `scope_id`, `is_finalized`, `limit`). |
+| `GET /api/v1/snapshots/{snapshot_key}` | One frozen snapshot with its full `summary_data`. |
+| `GET /api/v1/summary/schedule-variance` | **Live** (non-frozen) variance for a scope: per-operation planned vs actual times/qty, status counts, downtime Pareto, MES OEE references. Params: one of `work_order_id`/`operation_id`/`resource_id`/`shift_id`, optional `window_start`/`window_end`. |
+| `GET /api/v1/summary/oee-reference` | Latest MES-reported OEE per resource (`resource_id` optional). `null` means MES could not calculate it — PIS never fills it in. |
+| `GET /api/v1/summary/downtime` | Downtime loss Pareto (reason → seconds + share). |
+| `GET /api/v1/calendar/shifts` | Shared factory shift definitions and schedules for APS/MES/PIS calendar alignment. |
+
+These GET endpoints are plain JSON — a Frappe Flow `@tool` calls them over
+HTTP. For a number that must not move, freeze a snapshot and read it back.
+
+> **URL encoding:** in query strings, `+` means space. Send offsets as `Z`
+> (`window_start=2026-12-17T06:00:00Z`) or encode them (`%2B00:00`).
+
+## MES integration
+
+MES pushes its reports with `../mes/tools/pis_oee_reporter.py` (pulls
+`mes_oee.api.get_oee`, converts fractions to percent, posts idempotent
+`OEE_REPORTED` events — content-hashed `event_id`, so unchanged data is a
+no-op and new numbers land as new events).
+
+```bash
+MES_BASE_URL=http://localhost:8000 PIS_BASE_URL=http://localhost:8001 \
+    PIS_SHIFT_ID=A python3 ../mes/tools/pis_oee_reporter.py --days 1
+```
+
+Use `--shift-id A` to stamp a shift explicitly for one run, or set
+`PIS_SHIFT_ID=A` to apply the canonical shift ID to all OEE events by default.
+
+## Webhooks to ERPNext
+
+Set `ERPNEXT_WEBHOOK_URL` to enable. Every finalized snapshot is POSTed as
+
+```json
+{ "event_id": "SNAPSHOT_FINALIZED:<snapshot_key>", "topic": "SNAPSHOT_FINALIZED",
+  "source": "PIS", "emitted_at": "...", "snapshot": { ...wire fields... } }
+```
+
+with the same `event_id` in the `X-Event-Id` header. Delivery is logged in
+`pis.erpnext_webhooks`: `SENT` deliveries are never repeated; `FAILED` ones
+are retried on the next freeze up to `ERPNEXT_WEBHOOK_MAX_ATTEMPTS`. Without
+a URL, snapshots still freeze and deliveries queue as `PENDING`.
+
+The receiver authenticates with `ERPNEXT_WEBHOOK_TOKEN` (`<api_key>:<api_secret>`
+from an ERPNext API user), sent as `Authorization: token <token>`. The
+reference receiver is the `pis_bridge` app in `../mes/repos/pis_bridge`
+(`POST /api/method/pis_bridge.api.receive_snapshot`): it stores each delivery
+as a `PIS Snapshot` document, keyed by `event_id` — repeated deliveries
+(network retries, re-frozen snapshots) update the row instead of duplicating
+it, and malformed deliveries are rejected. Any 2xx counts as `SENT`; anything
+else is `FAILED` and retried.
+
+## Tests
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
+.venv/bin/python -m pytest tests/ -q
+```
+
+The tests cover the pure variance/OEE/Pareto math, the timestamp contract
+(naive datetimes rejected) and webhook payload shape — no database needed.

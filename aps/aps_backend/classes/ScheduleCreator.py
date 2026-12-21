@@ -1,20 +1,46 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .APSEngine import APSEngine
+from .CalendarBuilder import CalendarBuilder
 from .ProcessNode import ProcessNode
 from .ResourceNode import ResourceNode
 from .SupplyNode import SupplyNode
+from app.config import get_settings
 from app.domain.enums import OperationStatus, RunStatus
 from repository import Repository, DatabaseConfig, ConnectionManager
 
-def run(run_id: int | None = None) -> dict:
+
+def _utc_now() -> datetime:
+    """Naive UTC timestamp — the storage convention for TIMESTAMP columns.
+
+    Database sessions run with ``TIME ZONE 'UTC'`` (see ConnectionManager) and
+    schema timestamps are ``TIMESTAMP`` without time zone, so naive UTC keeps
+    every derived wall-clock time unambiguous regardless of server locale.
+    """
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def run(run_id: int | None = None, planning_start: datetime | None = None) -> dict:
     """
     Orchestrates data extraction, builds the in-memory graph twin,
     executes Google OR-Tools optimization, and saves timestamps back to DB.
+
+    Args:
+        run_id: Optional id of a pre-registered scheduling_runs row to update.
+        planning_start: Minute 0 of the planning timeline (naive UTC).
+            Defaults to the current time; injectable for deterministic tests.
     """
     print("==========================================")
     print("  APS OPTIMIZATION ENGINE PIPELINE START  ")
     print("==========================================")
+
+    settings = get_settings()
+    horizon_days = settings.planning_horizon_days
+
+    # Minute 0 of the planning timeline (naive UTC). Computed once, before
+    # building the graph, so every derived wall-clock timestamp — and any
+    # calendar or due-date constraint anchored to it — shares one instant.
+    baseline_time = planning_start if planning_start is not None else _utc_now()
 
     # STEP 1: INITIALIZE THE REPOSITORY LAYER
     print("[1/4] Connecting to database repository...")
@@ -51,6 +77,8 @@ def run(run_id: int | None = None) -> dict:
 
     # B. Map the 'operations' table rows into ProcessNode Objects
     process_nodes = {}
+    unassigned_operations = []
+    invalid_resource_assignments = []
     for operation in db_operations:
         # Ignore completed jobs
         if operation.get("status") == OperationStatus.DONE.value:
@@ -63,10 +91,39 @@ def run(run_id: int | None = None) -> dict:
         )
         process_nodes[operation["id"]] = node
 
-        # Link the capacity: register ProcessNode to its assigned resource
+        # Link the capacity: register ProcessNode to its assigned resource.
+        # An operation without a usable resource would be solved without any
+        # capacity constraint (it joins no NoOverlap set), silently producing
+        # a plan that is infeasible on the shop floor — so collect every
+        # invalid assignment and fail the run loudly instead.
         assigned_resource_id = operation["assigned_resource_id"]
-        if assigned_resource_id in resource_nodes:
+        if not assigned_resource_id:
+            unassigned_operations.append(operation["id"])
+        elif assigned_resource_id not in resource_nodes:
+            invalid_resource_assignments.append(
+                (operation["id"], assigned_resource_id)
+            )
+        else:
             node.add_compatible_resource(resource_nodes[assigned_resource_id])
+
+    if unassigned_operations or invalid_resource_assignments:
+        problems = []
+        if unassigned_operations:
+            problems.append(
+                "missing assigned_resource_id: "
+                + ", ".join(sorted(unassigned_operations))
+            )
+        if invalid_resource_assignments:
+            problems.append(
+                "assigned_resource_id references a missing or inactive resource: "
+                + ", ".join(
+                    f"{op_id} -> {res_id!r}"
+                    for op_id, res_id in sorted(invalid_resource_assignments)
+                )
+            )
+        raise ValueError(
+            "Cannot build a capacity-feasible schedule — " + "; ".join(problems)
+        )
 
     # C. Add the graph edges using the 'operation_dependencies' table
     for edge in db_dependencies:
@@ -102,17 +159,61 @@ def run(run_id: int | None = None) -> dict:
 
             current_process_node.add_input_material(current_supply_node)
 
+    # E. Apply the factory calendar policy (opt-in via INCLUDE_CALENDARS).
+    #    Shift/holiday rows become per-resource blackout windows fed through
+    #    the engine's existing maintenance-window mechanism, so operations
+    #    cannot span non-working time. Default policy: 24/7 continuum.
+    if settings.include_calendars:
+        calendar_rows = Repository("shift_calendar", conn_manager).fetch_all()
+        holiday_rows = Repository("factory_holidays", conn_manager).fetch_all()
+        if calendar_rows:
+            break_rows = Repository("shift_breaks", conn_manager).fetch_all()
+            blackouts = CalendarBuilder(
+                horizon_minutes=horizon_days * 1440,
+                anchor=baseline_time,
+            ).build_factory_blackouts(
+                calendar_rows, break_rows, holiday_rows, list(resource_nodes)
+            )
+        else:
+            # Backward compatibility for older databases with only aps.factory_shifts
+            shift_rows = Repository("factory_shifts", conn_manager).fetch_all()
+            blackouts = CalendarBuilder(
+                horizon_minutes=horizon_days * 1440,
+                anchor=baseline_time,
+            ).build_blackouts(shift_rows, holiday_rows, list(resource_nodes))
+        for resource_id, windows in blackouts.items():
+            for window_start, window_end in windows:
+                resource_nodes[resource_id].add_maintenance_window(window_start, window_end)
+        total_windows = sum(len(windows) for windows in blackouts.values())
+        print(f"      Calendar policy: {len(blackouts)} resource calendar(s), {total_windows} blackout window(s) over a {horizon_days}-day horizon.")
+
+    # F. Apply the due-date policy (opt-in via INCLUDE_DUE_DATES). Work-order
+    #    deadlines become tardiness terms in the solver objective, anchored at
+    #    the same UTC planning start as the timeline. Default policy: none.
+    work_order_deadlines = None
+    if settings.include_due_dates:
+        work_order_deadlines = {}
+        for wo_row in work_order_repo.fetch_all():
+            due_date = wo_row.get("due_date")
+            if due_date is not None:
+                work_order_deadlines[wo_row["id"]] = int(
+                    (due_date - baseline_time).total_seconds() // 60
+                )
+        print(f"      Due-date policy: {len(work_order_deadlines)} work-order deadline(s) relative to {baseline_time}.")
+
     print(f"      Graph ready: {len(process_nodes)} operations, {len(resource_nodes)} resources, {len(supply_nodes)} inventory items loaded.")
 
     # STEP 3: EXECUTE MATHEMATICAL OPTIMIZATION
-    print("[3/4] Initializing APSEngine (Planning Horizon: 14 Days)...")
-    engine = APSEngine(horizon_days=14)
+    print(f"[3/4] Initializing APSEngine (Planning Horizon: {horizon_days} Days)...")
+    engine = APSEngine(horizon_days=horizon_days)
 
     print("      Running Google OR-Tools CP-SAT Solver...")
     process_node_list = list(process_nodes.values())
     resource_node_list = list(resource_nodes.values())
 
-    result_status = engine.build_and_solve(process_node_list, resource_node_list)
+    result_status = engine.build_and_solve(
+        process_node_list, resource_node_list, work_order_deadlines=work_order_deadlines
+    )
 
     # STEP 4: EVALUATE RESULTS AND SAVE
     if result_status == "SUCCESS":
@@ -124,8 +225,6 @@ def run(run_id: int | None = None) -> dict:
 
         print("      Writing optimized timestamps back to the relational database...")
 
-        # Calculate real baseline timestamp for minute 0
-        baseline_time = datetime.now()
         output_summary = {}
 
         insert_batch = []
@@ -185,13 +284,13 @@ def run(run_id: int | None = None) -> dict:
         if run_id:
             runs_log_repo.update(run_id, {
                 "run_status": RunStatus.SUCCESS.value,
-                "completed_at": datetime.now(),
+                "completed_at": _utc_now(),
                 "log_messages": f"Engine successfully optimized snapshot configuration parameters. Generated allocations for {len(process_node_list)} operations."
             })
         else:
             runs_log_repo.add(data={
                 "run_status": RunStatus.SUCCESS.value,
-                "completed_at": datetime.now(),
+                "completed_at": _utc_now(),
                 "log_messages": f"Engine successfully optimized and processed {len(process_node_list)} shop floor operations. Scheduled {len(work_order_ids)} work orders."
             })
 
@@ -204,7 +303,7 @@ def run(run_id: int | None = None) -> dict:
         print(f"\n[!] Pipeline Failed: {result_status}")
         runs_log_repo.add(data={
             "run_status": RunStatus.FAILED.value,
-            "completed_at": datetime.now(),
+            "completed_at": _utc_now(),
             "log_messages": f"Solver Engine optimization failed with output token status: {result_status}"
         })
         raise ValueError(f"APS Optimization Pipeline failed with status code token: {result_status}")

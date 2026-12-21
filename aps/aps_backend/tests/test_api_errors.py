@@ -113,22 +113,31 @@ def test_delete_of_missing_row_returns_404(monkeypatch):
     assert response.json()["type"] == "urn:aps:error:not-found"
 
 
-def test_health_and_ready_probes():
-    assert client.get("/health").json() == {"status": "ok"}
+def _fake_ready_manager(schema_ready: bool):
+    """Build a ConnectionManager stand-in for /ready probe tests."""
 
     class FakeCursor:
+        def __init__(self):
+            self.statements = []
+
         def __enter__(self):
             return self
 
         def __exit__(self, *exc_info):
             return False
 
-        def execute(self, statement):
-            self.statement = statement
+        def execute(self, statement, params=None):
+            self.statements.append(statement)
+
+        def fetchone(self):
+            return (schema_ready,)
 
     class FakeConnection:
+        def __init__(self):
+            self.cursor_instance = FakeCursor()
+
         def cursor(self):
-            return FakeCursor()
+            return self.cursor_instance
 
     class FakeManager:
         def get_connection(self):
@@ -137,8 +146,14 @@ def test_health_and_ready_probes():
         def close_connection(self, connection):
             pass
 
+    return FakeManager()
+
+
+def test_health_and_ready_probes():
+    assert client.get("/health").json() == {"status": "ok"}
+
     main_app.app.dependency_overrides[main_app.get_connection_manager] = (
-        lambda: FakeManager()
+        lambda: _fake_ready_manager(schema_ready=True)
     )
     try:
         response = client.get("/ready")
@@ -147,6 +162,25 @@ def test_health_and_ready_probes():
 
     assert response.status_code == 200
     assert response.json() == {"status": "ready"}
+
+
+def test_ready_returns_503_when_aps_schema_is_missing():
+    """A reachable database without the APS tables must not report ready.
+
+    Regression guard: a bare ``SELECT 1`` passed even when the backend was
+    pointed at the wrong database/schema, so every real route 500'd while
+    health probes stayed green.
+    """
+    main_app.app.dependency_overrides[main_app.get_connection_manager] = (
+        lambda: _fake_ready_manager(schema_ready=False)
+    )
+    try:
+        response = client.get("/ready")
+    finally:
+        main_app.app.dependency_overrides.clear()
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "urn:aps:error:unavailable"
 
 
 def test_ready_returns_503_when_database_is_unavailable():

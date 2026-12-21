@@ -29,7 +29,7 @@ services:
           action: rebuild
     networks:
       - internal
-      - pis_internal
+      - pis_mes_net
 
   aps-frontend:
     build:
