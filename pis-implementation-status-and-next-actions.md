@@ -1,8 +1,8 @@
 # PIS Implementation — Status Assessment & Next Actions
 
-**Saved:** 2026-12-17 · **Repo:** `~/Programming/SHRDC_Internship/pis_prod_int_sys`
+**Updated:** 2026-12-22 · **Repo:** `~/Programming/SHRDC_Internship/pis_prod_int_sys`
 **Pairs with:** `production_intelligence_system_pis_architecture_implementation_plan.md` (repo root)
-**Branch:** `feat/pis-intelligence-service` (root repo, NOT pushed) + nested `mes/` repo branch `Main` (NOT pushed)
+**Branch:** `feat/pis-workstream-e` (root) + nested `mes/` repo branch `Main`
 
 ---
 
@@ -33,7 +33,7 @@ The architecture doc defines 3 phases. Verdict: **Phases 1 and 2 complete; Phase
 | Simulators (out-of-order/disconnect/retry) | ✅ `pis/scripts/e2e_smoke.sh`, `webhook_lifecycle.py`, `replay_simulator.py`, `shift_close.py`; pytest-runnable with `PIS_E2E=1` |
 | SPC/consistency rules | ❌ Not started |
 
-### Two intentional deviations (record these in the doc — Workstream E)
+### Two intentional deviations (documented in the architecture doc)
 1. Doc's `engine/` "pure A/P/Q/OEE math" superseded: **MES owns the OEE formula**; PIS stores `mes_oee_pct` as a reference metric and only computes variance/Pareto.
 2. Layout is top-level `aps/` + `mes/` + `pis/` (nested mes repo), not `pis-rnd/src/pis/`.
 
@@ -81,11 +81,11 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 8. ~~Disconnect/out-of-order replay simulator: reuse reporter's content-hashed `event_id`; fire shuffled + duplicated batches; assert store invariants.~~ → `pis/scripts/replay_simulator.py`.
 9. ~~Shift-close automation: scheduler (cron/automation) calling `POST /api/v1/snapshots/freeze` with `emit_webhook=true` at shift boundaries using Workstream A's calendar.~~ → `pis/scripts/shift_close.py` + cron example in README.
 
-### Workstream E — Hygiene (parallel, cheap)
-10. Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.
-11. API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.
+### Workstream E — Hygiene (parallel, cheap) ✅ **done** (2026-12-22)
+10. ~~Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.~~ → Architecture doc reconciled with actual `aps/` + `mes/` + `pis/` layout, MES-owns-OEE decision, phased status and intentional deviations.
+11. ~~API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.~~ → Optional `PIS_API_TOKEN` Bearer auth on `/api/v1/*` (health exempt), client updates (MES reporter and scripts; Flow tools already supported), JSON structured logging + request logs, PostgreSQL backup/restore notes in `pis/README.md`.
 
-**Status:** Workstreams B, C, A, and D are complete. Workstream E (final hygiene) remains next.
+**Status:** Workstreams A–E are complete. PIS tests pass (opt-in live E2E remains gated by `PIS_E2E=1`). SPC/consistency rules remain future Phase 3 work.
 
 ---
 
@@ -99,7 +99,7 @@ git -C mes log --oneline -1               # confirm 4d4a374
 # Recreate test venv (the old /tmp venv is gone after shutdown):
 python3 -m venv /tmp/opencode/pis-venv
 /tmp/opencode/pis-venv/bin/pip install -r pis/requirements.txt -r pis/requirements-dev.txt
-cd pis && /tmp/opencode/pis-venv/bin/python -m pytest tests/ -q   # expect 39 passed
+cd pis && /tmp/opencode/pis-venv/bin/python -m pytest tests/ -q   # expect 68 passed, 4 skipped
 
 # Bring the stack up (backend :8001, postgres :5432):
 docker compose -f pis/compose.yaml up -d --build

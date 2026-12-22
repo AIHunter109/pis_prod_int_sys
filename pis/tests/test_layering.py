@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 LAYER_1 = {"main", "schemas"}
 LAYER_2 = {"ingestion", "intelligence", "webhooks"}
-LAYER_3 = {"store", "config"}
+LAYER_3 = {"store", "config", "logging_config"}
 APP_MODULES = LAYER_1 | LAYER_2 | LAYER_3
 LAYER_OF = {**dict.fromkeys(LAYER_1, 1), **dict.fromkeys(LAYER_2, 2),
             **dict.fromkeys(LAYER_3, 3)}

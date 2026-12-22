@@ -4,6 +4,10 @@
 
 **Primary Goal:** Support fast, unpredictable R&D iteration and future smart-factory growth while delivering *"everything is a prompt away"* rundowns in Frappe Flow and keeping ERPNext clean as the business system of record.
 
+**Status (2026-12-22):** Phases 1–2 complete; Phase 3 PIS side complete
+(webhooks, frozen snapshots, replay simulators, shift-close automation).
+SPC/consistency rules remain future work. Workstreams A–E are complete.
+
 ---
 
 ## 1. Executive Summary & Encapsulation Model
@@ -15,7 +19,7 @@ In an R&D-driven environment, shop-floor signals, scheduling logic, simulation f
 * **Separate PIS / R&D Repository (Encapsulating APS, MES, and PIS Analytics + PostgreSQL):**
   * **APS module (`aps/`):** Forward-looking finite-capacity planning, due dates, changeovers, and planned schedules (*"What should we make, on which machine, and when?"*).
   * **MES module (`mes/`):** Real-time/shift execution tracking, dispatch lists, downtime/defect capture, and actual timestamps (*"What is actually happening right now?"*).
-  * **Core PIS & Analytics module (`engine/`):** Pure A/P/Q/OEE math, Plan-vs-Reality comparison, loss Pareto, and SPC/consistency rules (zero `frappe` imports).
+  * **Core PIS & Analytics module (`pis/`):** Plan-vs-Reality variance, loss Pareto, frozen window/shift snapshots, and future SPC/consistency rules (zero `frappe` imports). **MES owns the OEE formula**; PIS stores `mes_oee_pct` as a reference metric and never recomputes it.
   * **PostgreSQL Data Store:** Robust transactional persistence for schedules, execution events, normalized logs, and frozen historical/shift snapshots—with room for time-series scaling later.
   * **Dual Output Layer:**
     * **Immediate API Pulls:** On-demand, compact JSON summaries served directly to **Frappe Flow `@tool`s** when someone asks a prompt for live/immediate operational data.
@@ -36,8 +40,9 @@ In an R&D-driven environment, shop-floor signals, scheduling logic, simulation f
 |   (Plan / Schedule)    (Actual Execution)   (Future Machine / PLC)      |
 |          \                  |                   /                       |
 |           v                 v                  v                        |
-|   [Ingestion, Normalization & Pure Analytics Engine (zero `frappe`)]    |
-|     - Plan vs. Reality, A/P/Q/OEE, loss Pareto, SPC/consistency         |
+|   [Ingestion, Normalization & Analytics (zero `frappe`)]                |
+|     - Plan vs. Reality variance, loss Pareto, SPC/consistency           |
+|     - Stores MES-reported OEE as a reference metric                     |
 |                               |                                         |
 |                               v                                         |
 |                 [PostgreSQL Database (PIS Store)]                       |
@@ -62,10 +67,10 @@ In an R&D-driven environment, shop-floor signals, scheduling logic, simulation f
 
 ### Guardrails for Keeping the Encapsulation Clean
 
-1. **Maintain strict internal module boundaries:** Even though APS, MES, and PIS live in the same repository, keep them in separate folders (`aps/`, `mes/`, `engine/`, `store/`, `api/`, `webhooks/`). Because MES scope may evolve as R&D clarifies shop-floor gaps, modular boundaries make it easy to extend or swap pieces later.
+1. **Maintain strict internal module boundaries:** Keep the top-level systems separate (`aps/` planning, nested `mes/` repo for execution + OEE, `pis/` ingestion/intelligence/store/webhooks). Inside `pis/`, the three-layer DAG (interface → intelligence → store/config) is enforced by `pis/tests/test_layering.py`.
 2. **Prevent conflicting sources of truth:**
    * Keep **ERPNext** canonical for business state (`Work Order`, financials, formal sign-offs) and let webhooks push confirmed updates/summaries into ERPNext.
-   * Share one base definition for **shift calendars, working hours, and planned maintenance windows** so APS planning and MES execution never disagree on when the factory is open.
+   * Share one canonical definition for **shift calendars, working hours, and breaks** (`factory.shift_calendar`, `factory.shift_breaks`) so APS planning and MES/PIS execution never disagree.
 
 ---
 
@@ -89,7 +94,7 @@ Use these traces to follow how data moves from planning and execution through Po
 ### Trace A: Immediate Operational / Analytical Prompt (API Pull Path)
 
 1. **Plan & Execution Creation:** `APS` writes planned schedule windows into **PostgreSQL**, while `MES` (or an R&D simulator) logs actual execution, cycle counts, downtime, and defects with `event_id` and `occurred_at`.
-2. **Normalization & Calculation:** The pure `engine/` computes Plan-vs-Reality variance, A/P/Q/OEE, and top loss reasons inside the PIS service, stamping `window_start`, `window_end`, `calculated_at`, and `is_frozen`.
+2. **Calculation & Reference Ingest:** The PIS service computes Plan-vs-Reality variance and loss Pareto inside `pis/intelligence/`, stores MES-reported OEE (`OEE_REPORTED`) as a reference metric without recomputing the formula, and stamps `window_start`, `window_end`, `calculated_at`, and `is_frozen`.
 3. **User Prompt in Frappe Flow:** Management asks *"How is Line 2 running this shift and why are we behind?"*
 4. **Live API Pull:** A **Frappe Flow `@tool`** calls the PIS **Summary & Diagnostic API** to pull a **compact, pre-calculated JSON summary** (never raw telemetry streams).
 5. **Contextual Join & Response:** Frappe Flow joins the immediate PIS summary with any relevant ERPNext business records (e.g., `Work Order` due dates) and delivers the rundown, citing the exact `calculated_at` / `as of` timestamp and flagging provisional (`is_frozen: false`) figures.
@@ -103,48 +108,65 @@ Use these traces to follow how data moves from planning and execution through Po
 
 ---
 
-## 5. Suggested Repository Layout
+## 5. Repository Layout (as built)
 
-### Separate PIS / R&D Repository (`pis-rnd/`)
-
-```text
-pis-rnd/
-├── src/pis/
-│   ├── aps/                # Forward-looking planning, finite capacity & shift schedules
-│   ├── mes/                # Execution tracking, dispatch lists, downtime & defect capture
-│   ├── engine/             # Pure OEE (A/P/Q/OEE), Plan-vs-Reality, Pareto & SPC (no frappe)
-│   ├── ingestion/          # Event schema, idempotency (event_id), replay/disconnect handling
-│   ├── store/              # PostgreSQL models, migrations & frozen shift snapshots
-│   ├── api/                # Immediate summary & diagnostic endpoints for Frappe Flow
-│   ├── webhooks/           # Idempotent timestamped webhook emitters to ERPNext
-│   └── simulators/         # R&D test generators & disconnect/out-of-order replay scripts
-└── tests/
-```
-
-### ERPNext Monorepo (Existing Apps + Thin Flow Tools)
+The original `pis-rnd/src/pis` monorepo sketch was superseded by the actual layout:
 
 ```text
-erpnext-monorepo/
-├── repos/mes_oee/          # Existing OEE engine, ERPNext adapters, webhook receiver & Flow @tools
-├── repos/mes_web/          # Existing /mes/plant-dashboard visual UI & bridge
-└── sim/apps/erpsim_session/# Existing ERPNext/MES simulation & test harness
+pis_prod_int_sys/
+├── aps/                         # APS backend, frontend, compose (`include`s ../pis/compose.yaml)
+├── mes/                         # Nested Git repo (`Main`): MES simulator, tools, ERPNext apps
+│   ├── tools/pis_oee_reporter.py    # relays MES-computed OEE to PIS
+│   ├── repos/pis_bridge/            # ERPNext app: webhook receiver, PIS Snapshot, Flow @tools
+│   └── sim/                         # MES/ERPNext simulation stack joining pis_mes_net
+├── pis/                         # PIS service (this repo)
+│   ├── main.py                  # FastAPI app: routes, auth middleware, request logging
+│   ├── config.py                # Pydantic settings (POSTGRES_*, webhooks, PIS_API_TOKEN, LOG_LEVEL)
+│   ├── logging_config.py        # JSON log formatter + configure_logging
+│   ├── schemas.py               # Pydantic contract models
+│   ├── ingestion/               # Event ingestion workflow (idempotent by event_id)
+│   ├── intelligence/            # Calendar, variance, summaries/, snapshots/
+│   ├── store/                   # All SQL: db, events, baselines, snapshots, webhooks, calendar
+│   ├── webhooks/                # Idempotent ERPNext snapshot emitter
+│   ├── scripts/                 # e2e_smoke.sh, webhook_lifecycle.py, replay_simulator.py, shift_close.py
+│   ├── tests/                   # Unit/contract/layering tests + opt-in PIS_E2E=1 live checks
+│   ├── postgres/init/           # Fresh-volume schema/seed (shared APS + PIS + factory calendar)
+│   ├── compose.yaml             # pis-postgres + pis-backend, fixed pis_mes_net network
+│   └── README.md                # Run, API, auth, logging, backup/restore, scripts
+├── production_intelligence_system_pis_architecture_implementation_plan.md
+└── pis-implementation-status-and-next-actions.md
 ```
+
+### ERPNext side (`mes/` nested repo)
+
+- `repos/pis_bridge`: receives `SNAPSHOT_FINALIZED` webhooks into `PIS Snapshot`, exposes Flow `@tools` (`pis_schedule_variance`, `pis_oee_reference`, `pis_downtime`, `pis_frozen_snapshots`) and freshness disclosure.
+- `tools/pis_oee_reporter.py`: pulls `mes_oee.api.get_oee` and pushes `OEE_REPORTED` events to PIS.
 
 ---
 
-## 6. Phased Implementation Plan
+## 6. Phased Implementation Plan — Status
 
-### Phase 1: PIS Repo Skeleton, PostgreSQL & Core Contracts (Week 1)
-* Set up `pis-rnd/` with clean `aps/`, `mes/`, `engine/`, `store/`, `api/`, and `webhooks/` folders.
-* Provision **PostgreSQL** for PIS persistence and define the event/summary schemas with explicit timestamps (`event_id`, `occurred_at`, `window_start`, `window_end`, `calculated_at`, `emitted_at`, `is_frozen`).
-* Establish a shared base calendar format (shifts, breaks, holidays) used by both `aps/` and `mes/`.
+### Phase 1: PIS Repo Skeleton, PostgreSQL & Core Contracts — ✅ Complete
 
-### Phase 2: Immediate API Pulls & Frappe Flow `@tool` Integration (Weeks 2–3)
-* Expose compact, pre-calculated summary endpoints from `api/` (OEE, Plan-vs-Reality variance, top downtime/defect reasons).
-* Build **Frappe Flow `@tool` wrappers** inside your ERPNext custom app layer that pull immediate summaries via API and join ERPNext business context directly from the ERPNext DB.
-* Configure Flow prompts to always disclose `calculated_at` / `as of` freshness and provisional status (`is_frozen: false`).
+- Actual repo layout is top-level `aps/` + `mes/` + `pis/` (not `pis-rnd/src/pis`).
+- `pis/` has the 3-layer DAG enforced by `pis/tests/test_layering.py`; all SQL lives in `store/`.
+- Shared PostgreSQL schema (`pis` + `factory` + `aps`) with explicit timestamps and `factory.shift_calendar` / `factory.shift_breaks`.
+- Shared calendar consumed by APS planning, PIS validation/SHIFT summaries, and MES reporter `shift_id`.
 
-### Phase 3: Idempotent Webhooks, Frozen Snapshots & R&D Growth (Week 4+)
-* Implement `webhooks/` to push confirmed business updates and frozen shift snapshots (`is_frozen: true`) into ERPNext safely with `event_id` deduplication.
-* Use `simulators/` to verify out-of-order events, network disconnects, and webhook retries.
-* Expand `mes/` and `simulators/` / future machine collectors inside `pis-rnd/` as R&D clarifies shop-floor telemetry requirements—without disturbing ERPNext.
+### Phase 2: Immediate API Pulls & Frappe Flow `@tool` Integration — ✅ Complete
+
+- Compact live summary endpoints: schedule variance, MES OEE reference, downtime Pareto; frozen snapshot list/fetch.
+- `pis_bridge` Flow `@tools` call PIS summaries and read frozen `PIS Snapshot` documents.
+- Production-analyst prompt/skill discloses `calculated_at` / `is_frozen` freshness (live = provisional, frozen = confirmed).
+
+### Phase 3: Idempotent Webhooks, Frozen Snapshots & R&D Growth — ✅ PIS side complete
+
+- Idempotent snapshot webhook emitter (`PENDING`/`SENT`/`FAILED`, retry up to max attempts, never re-sends `SENT`).
+- `pis_bridge.receive_snapshot` validates and idempotently upserts `PIS Snapshot` by `event_id`.
+- Replay/disconnect simulator, webhook lifecycle test, safe HTTP smoke test, calendar-driven shift-close automation; opt-in `PIS_E2E=1` live checks.
+- SPC/consistency rules: not started (future work).
+
+### Intentional deviations from the original sketch
+
+1. **OEE ownership:** The original `engine/` "pure A/P/Q/OEE math" was superseded — **MES owns the OEE formula**; PIS stores `mes_oee_pct` as a reference metric and computes variance/Pareto only.
+2. **Layout:** The code lives in top-level `aps/`, `mes/` (nested repo), and `pis/` rather than `pis-rnd/src/pis/`.

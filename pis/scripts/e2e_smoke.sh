@@ -4,6 +4,7 @@
 # Requires: pis stack up, docker + curl.
 # Env overrides:
 #   PIS_API_URL        default http://localhost:8001/api/v1
+#   PIS_API_TOKEN      optional  sent as Authorization: Bearer <token>
 #   PSQL_CONTAINER     default pis-postgres
 #   POSTGRES_USER      default postgresUser (psql inside container)
 #   POSTGRES_DB        default postgresDB
@@ -14,12 +15,21 @@
 set -euo pipefail
 
 API="${PIS_API_URL:-http://localhost:8001/api/v1}"
+PIS_API_TOKEN="${PIS_API_TOKEN:-}"
 E2E_DATE="${E2E_DATE:-2026-12-17}"
 EMIT_WEBHOOK="${E2E_EMIT_WEBHOOK:-false}"
 PYTHON_BIN="${PYTHON:-python3}"
 PG_USER="${POSTGRES_USER:-postgresUser}"
 PG_DB="${POSTGRES_DB:-postgresDB}"
 PSQL=(docker exec -i "${PSQL_CONTAINER:-pis-postgres}" psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -tA)
+
+api_curl() {
+  if [[ -n "$PIS_API_TOKEN" ]]; then
+    curl -fsS -H "Authorization: Bearer ${PIS_API_TOKEN}" "$@"
+  else
+    curl -fsS "$@"
+  fi
+}
 
 case "$E2E_DATE" in
   [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
@@ -72,7 +82,7 @@ cat > "$TMP_DIR/events.json" <<JSON
  {"event_id":"E2E-${COMPACT}-OEE-1","source_system":"MES","event_type":"OEE_REPORTED","resource_id":"${AUX_RES}","payload":{"oee_pct":82.53,"availability":0.95,"performance":0.9,"quality":0.965,"calculated_at":"${E2E_DATE}T07:50:00+00:00","is_frozen":false},"occurred_at":"${E2E_DATE}T07:50:00+00:00","window_start":"${WINDOW_START}","window_end":"${WINDOW_END}","shift_id":"A"}
 ]}
 JSON
-curl -fsS -X POST "$API/events" -H 'Content-Type: application/json' \
+api_curl -X POST "$API/events" -H 'Content-Type: application/json' \
   --data @"$TMP_DIR/events.json" -o "$TMP_DIR/events1.json"
 "$PYTHON_BIN" - "$TMP_DIR/events1.json" <<'PY'
 import json, sys
@@ -83,7 +93,7 @@ print(f"accepted={d['accepted']} duplicates={d['duplicates']}")
 PY
 
 echo "== 3. replay the same batch (idempotency) =="
-curl -fsS -X POST "$API/events" -H 'Content-Type: application/json' \
+api_curl -X POST "$API/events" -H 'Content-Type: application/json' \
   --data @"$TMP_DIR/events.json" -o "$TMP_DIR/events2.json"
 "$PYTHON_BIN" - "$TMP_DIR/events2.json" <<'PY'
 import json, sys
@@ -96,7 +106,7 @@ echo "== 4. freeze the day window (emit_webhook=${EMIT_WEBHOOK}) =="
 cat > "$TMP_DIR/freeze.json" <<JSON
 {"scope_type":"WINDOW","scope_id":"${SCOPE_ID}","window_start":"${WINDOW_START}","window_end":"${WINDOW_END}","emit_webhook":${EMIT_WEBHOOK}}
 JSON
-curl -fsS -X POST "$API/snapshots/freeze" -H 'Content-Type: application/json' \
+api_curl -X POST "$API/snapshots/freeze" -H 'Content-Type: application/json' \
   --data @"$TMP_DIR/freeze.json" -o "$TMP_DIR/freeze1.json"
 "$PYTHON_BIN" - "$TMP_DIR/freeze1.json" <<'PY'
 import json, sys
@@ -109,7 +119,7 @@ print("snapshot_id:", s["id"], "| key:", s["snapshot_key"], "| webhook:", d["web
 PY
 
 echo "== 5. re-freeze same window (same snapshot/webhook idempotent) =="
-curl -fsS -X POST "$API/snapshots/freeze" -H 'Content-Type: application/json' \
+api_curl -X POST "$API/snapshots/freeze" -H 'Content-Type: application/json' \
   --data @"$TMP_DIR/freeze.json" -o "$TMP_DIR/freeze2.json"
 "$PYTHON_BIN" - "$TMP_DIR/freeze1.json" "$TMP_DIR/freeze2.json" <<'PY'
 import json, sys
@@ -122,7 +132,7 @@ print("idempotent re-freeze:", b["snapshot"]["snapshot_key"], "| webhook:", b["w
 PY
 
 echo "== 6. live summary: schedule variance for the work order =="
-curl -fsS --get "$API/summary/schedule-variance" \
+api_curl --get "$API/summary/schedule-variance" \
   --data-urlencode "work_order_id=${WO_ID}" \
   --data-urlencode "window_start=${WINDOW_START}" \
   --data-urlencode "window_end=${WINDOW_END}" -o "$TMP_DIR/variance.json"
@@ -141,7 +151,7 @@ print("variance rows:", [(r["operation_id"], r["status"], r["start_delay_mins"],
 PY
 
 echo "== 7. live summaries: OEE reference + downtime Pareto (isolated resource) =="
-curl -fsS --get "$API/summary/oee-reference" \
+api_curl --get "$API/summary/oee-reference" \
   --data-urlencode "resource_id=${AUX_RES}" -o "$TMP_DIR/oee.json"
 "$PYTHON_BIN" - "$TMP_DIR/oee.json" <<'PY'
 import json, sys
@@ -151,7 +161,7 @@ ref = d["references"][0]
 assert ref["mes_oee_pct"] == 82.53 and ref["availability"] == 0.95, ref
 print("OEE ref:", ref["resource_id"], ref["mes_oee_pct"])
 PY
-curl -fsS --get "$API/summary/downtime" \
+api_curl --get "$API/summary/downtime" \
   --data-urlencode "resource_id=${AUX_RES}" \
   --data-urlencode "window_start=${WINDOW_START}" \
   --data-urlencode "window_end=${WINDOW_END}" -o "$TMP_DIR/downtime.json"
@@ -166,7 +176,7 @@ print("downtime Pareto:", [(r["reason"], r["share_pct"]) for r in d["reasons"]])
 PY
 
 echo "== 8. snapshot list + fetch by key =="
-curl -fsS --get "$API/snapshots" \
+api_curl --get "$API/snapshots" \
   --data-urlencode "scope_type=WINDOW" \
   --data-urlencode "scope_id=${SCOPE_ID}" -o "$TMP_DIR/snapshots.json"
 KEY="$("$PYTHON_BIN" - "$TMP_DIR/freeze1.json" "$TMP_DIR/snapshots.json" <<'PY'
@@ -179,7 +189,7 @@ print(f["snapshot_key"])
 PY
 )"
 ENCODED_KEY="$("$PYTHON_BIN" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$KEY")"
-curl -fsS "$API/snapshots/${ENCODED_KEY}" -o "$TMP_DIR/snapshot.json"
+api_curl "$API/snapshots/${ENCODED_KEY}" -o "$TMP_DIR/snapshot.json"
 "$PYTHON_BIN" - "$TMP_DIR/snapshot.json" "$KEY" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))

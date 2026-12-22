@@ -12,13 +12,17 @@ webhooks.
 """
 
 import logging
+import secrets
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 
 from config import get_settings
+from logging_config import configure_logging
 from ingestion.service import ingest_events
 from intelligence.snapshots.service import freeze_and_maybe_emit, get_snapshot, list_snapshots
 from intelligence.summaries.service import build_summary, downtime_summary, oee_reference_summary
@@ -27,8 +31,65 @@ from store import calendar as calendar_store
 from store.db import Database, get_database
 
 app = FastAPI(title="PIS Production Intelligence API")
-logging.basicConfig(level=get_settings().log_level)
 
+configure_logging(get_settings().log_level)
+logger = logging.getLogger("pis.http")
+PUBLIC_API_PATHS = {"/api/v1/health"}
+
+
+@app.middleware("http")
+async def require_api_token(request: Request, call_next):
+    """Enforce shared-token auth on /api/v1/* when PIS_API_TOKEN is set.
+
+    Health stays open so container health checks work without credentials.
+    Every other API route requires ``Authorization: Bearer <token>``.
+    """
+    expected = get_settings().pis_api_token
+    path = request.url.path
+    is_api = path == "/api/v1" or path.startswith("/api/v1/")
+    if expected and is_api and path not in PUBLIC_API_PATHS:
+        scheme, _, credential = request.headers.get("authorization", "").partition(" ")
+        supplied = credential.strip()
+        if (
+            scheme.lower() != "bearer"
+            or not supplied
+            or not secrets.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Emit one structured access log line per request (no headers/tokens)."""
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logger.exception(
+            "request_failed",
+            extra={
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": 500,
+                "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            },
+        )
+        raise
+    logger.info(
+        "request",
+        extra={
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+        },
+    )
+    return response
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):

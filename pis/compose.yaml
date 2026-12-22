@@ -65,6 +65,8 @@ services:
       - ERPNEXT_WEBHOOK_TOKEN=${ERPNEXT_WEBHOOK_TOKEN:-}
       - ERPNEXT_WEBHOOK_TIMEOUT_SECONDS=${ERPNEXT_WEBHOOK_TIMEOUT_SECONDS:-10}
       - ERPNEXT_WEBHOOK_MAX_ATTEMPTS=${ERPNEXT_WEBHOOK_MAX_ATTEMPTS:-3}
+      # Optional shared bearer token for inbound /api/v1/* auth (health stays open).
+      - PIS_API_TOKEN=${PIS_API_TOKEN:-}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     ports:
       - "8001:8000"

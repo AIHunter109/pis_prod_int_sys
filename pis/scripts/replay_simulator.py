@@ -135,9 +135,12 @@ def latest_oee_by_resource(events: list[dict]) -> dict[str, float | None]:
             latest[resource] = (occurred, value)
     return {resource: value for resource, (_, value) in latest.items()}
 
+def _auth_headers() -> dict:
+    token = (os.environ.get("PIS_API_TOKEN") or "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 def _request_json(url: str, body: dict | None = None, timeout: float = 15.0) -> dict:
-    headers = {}
+    headers = _auth_headers()
     data = None
     method = "GET"
     if body is not None:
