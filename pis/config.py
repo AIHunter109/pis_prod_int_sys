@@ -11,6 +11,9 @@ whole stack; Docker Compose supplies them via ``compose.yaml``):
   as ``Authorization: token <token>`` so the receiver can authenticate the
   caller (e.g. the ``pis_bridge`` app's ``receive_snapshot`` endpoint).
 - ``ERPNEXT_WEBHOOK_TIMEOUT_SECONDS``, ``ERPNEXT_WEBHOOK_MAX_ATTEMPTS``
+- ``PIS_API_TOKEN`` — optional shared bearer token for inbound API requests.
+  When set, every ``/api/v1/*`` route except ``/api/v1/health`` requires
+  ``Authorization: Bearer <token>``. Empty disables inbound auth (dev default).
 - ``LOG_LEVEL``
 """
 
@@ -49,6 +52,9 @@ class Settings(BaseSettings):
     erpnext_webhook_token: str = ""
     erpnext_webhook_timeout_seconds: float = Field(default=10.0, gt=0)
     erpnext_webhook_max_attempts: int = Field(default=3, ge=1, le=10)
+
+    # Optional inbound API authentication; empty keeps local development open.
+    pis_api_token: str = ""
 
     # Operations
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"

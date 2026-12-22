@@ -60,8 +60,13 @@ def normalize_shifts(rows: list[dict]) -> list[dict]:
     return normalized
 
 
+def _auth_headers() -> dict:
+    token = (os.environ.get("PIS_API_TOKEN") or "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def _request_json(url: str, body: dict | None = None, timeout: float = 15.0) -> dict:
-    headers = {}
+    headers = _auth_headers()
     data = None
     method = "GET"
     if body is not None:

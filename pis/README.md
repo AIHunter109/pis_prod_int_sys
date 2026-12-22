@@ -59,6 +59,84 @@ HTTP. For a number that must not move, freeze a snapshot and read it back.
 > **URL encoding:** in query strings, `+` means space. Send offsets as `Z`
 > (`window_start=2026-12-17T06:00:00Z`) or encode them (`%2B00:00`).
 
+## API authentication
+
+Set `PIS_API_TOKEN` to enable shared-token authentication. When non-empty,
+every `/api/v1/*` route except `GET /api/v1/health` requires
+`Authorization: Bearer <token>`; missing or invalid tokens return `401`.
+Leave it empty for local-only development (the default).
+
+```bash
+# generate a token
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+
+# add to pis/.env (and aps/.env when started via the APS stack)
+PIS_API_TOKEN=<generated-token>
+```
+
+Clients that send the Bearer token:
+
+- Frappe Flow `pis_bridge` tools: `pis_api_token` in site config or `PIS_API_TOKEN`
+- MES reporter: `PIS_API_TOKEN`
+- `pis/scripts/{replay_simulator.py,shift_close.py,e2e_smoke.sh}`: `PIS_API_TOKEN`
+- `curl`: `-H "Authorization: Bearer $PIS_API_TOKEN"`
+
+`GET /api/v1/health` stays open for container health checks.
+
+## Logging
+
+The backend emits one JSON object per line to stdout: `timestamp`, `level`,
+`logger`, `message`, plus HTTP access fields `method`, `path`, `status_code`,
+and `duration_ms`. `LOG_LEVEL` controls verbosity. Follow logs with:
+
+```bash
+docker logs -f pis-backend
+```
+
+## PostgreSQL backup & restore
+
+The database lives in the Docker volume mounted at `/var/lib/postgresql/data`
+in `pis-postgres` (default `pis_postgres-data`; if started through the APS
+stack the name may be prefixed, e.g. `aps_postgres-data`). Check the real name:
+
+```bash
+docker inspect pis-postgres --format '{{range .Mounts}}{{println .Name .Destination}}{{end}}'
+```
+
+Logical backup (custom format, safe while running):
+
+```bash
+mkdir -p backups
+docker exec pis-postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' \
+  > "backups/pis_$(date +%Y%m%d_%H%M%S).dump"
+```
+
+Restore (stop writers first; run on a dev stack and take a backup beforehand):
+
+```bash
+docker stop pis-backend
+docker exec -i pis-postgres sh -c \
+  'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --no-privileges' \
+  < backups/pis_YYYYMMDD_HHMMSS.dump
+docker start pis-backend
+```
+
+Verify:
+
+```bash
+docker exec pis-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\dt pis.*"'
+curl -s http://localhost:8001/api/v1/health
+```
+
+For a raw volume snapshot, stop the database before copying:
+
+```bash
+docker stop pis-postgres
+docker run --rm -v <volume-name>:/data:ro -v "$PWD/backups":/backup alpine \
+  tar czf /backup/pis_pgdata_$(date +%Y%m%d_%H%M%S).tar.gz -C /data .
+docker start pis-postgres
+```
+
 ## MES integration
 
 MES pushes its reports with `../mes/tools/pis_oee_reporter.py` (pulls
@@ -104,8 +182,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt -r requiremen
 .venv/bin/python -m pytest tests/ -q
 ```
 
-The tests cover the pure variance/OEE/Pareto math, the timestamp contract
-(naive datetimes rejected) and webhook payload shape — no database needed.
+Unit, contract, authentication, and logging tests need no database. Live E2E
+checks remain opt-in with `PIS_E2E=1` and require the PIS stack and PostgreSQL
+to be reachable.
 
 Opt-in live HTTP checks require the PIS stack up and `POSTGRES_*` reachable
 on `localhost:5432`. Choose an unused `E2E_DATE` to isolate the seeded APS/MES
@@ -125,13 +204,13 @@ cd pis
 bash scripts/e2e_smoke.sh
 
 # webhook lifecycle FAILED -> retry -> SENT -> idempotent skip
-python scripts/webhook_lifecycle.py
+.venv/bin/python scripts/webhook_lifecycle.py
 
 # shuffled/duplicate replay simulator + store invariants
-python scripts/replay_simulator.py
+.venv/bin/python scripts/replay_simulator.py
 
 # preview shift-close actions using the shared calendar
-python scripts/shift_close.py --dry-run
+.venv/bin/python scripts/shift_close.py --dry-run
 ```
 
 `shift_close.py` reads `GET /api/v1/calendar/shifts`, then freezes each shift
@@ -143,4 +222,4 @@ configured, a real freeze can send a webhook.
 Example cron entry (every five minutes, 60-minute lookback):
 
 ```cron
-*/5 * * * * cd /path/to/pis_prod_int_sys && python3 pis/scripts/shift_close.py --lookback-minutes 60 >> /var/log/pis-shift-close.log 2>&1
+*/5 * * * * cd /path/to/pis_prod_int_sys/pis && .venv/bin/python scripts/shift_close.py --lookback-minutes 60 >> /var/log/pis-shift-close.log 2>&1
