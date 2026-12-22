@@ -38,6 +38,11 @@ WHERE {where}
 ORDER BY work_order_id, operation_id
 """
 
+SELECT_KEYS_SQL = """
+SELECT DISTINCT work_order_id, operation_id
+FROM pis.schedule_baselines
+"""
+
 # scope_type -> baseline column
 _SCOPE_COLUMN = {
     "WORK_ORDER": "work_order_id",
@@ -81,4 +86,14 @@ def select(
     sql = SELECT_SQL.format(where=" AND ".join(where))
     with db.cursor() as cur:
         cur.execute(sql, params)
+        return [dict(row) for row in cur.fetchall()]
+
+def select_keys(db: Database) -> list[dict]:
+    """Just the (work_order_id, operation_id) pairs in the cached APS plan.
+
+    Consistency coverage checks only need existence, not planned dates or
+    quantities, so this stays cheap even when the cached plan is large.
+    """
+    with db.cursor() as cur:
+        cur.execute(SELECT_KEYS_SQL)
         return [dict(row) for row in cur.fetchall()]

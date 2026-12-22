@@ -22,7 +22,7 @@ import json
 import logging
 from datetime import datetime
 
-from intelligence import variance
+from intelligence import variance, consistency
 from store import calendar as calendar_store
 from store import baselines as baseline_store
 from store import events as event_store
@@ -70,17 +70,23 @@ def freeze_snapshot(
     window_end: datetime,
 ) -> dict:
     """Freeze (or re-freeze) the snapshot for one scope + window. Returns the stored row."""
-    if scope_type == "SHIFT":
-        known = calendar_store.known_shift_ids(db)
-        if scope_id not in known:
-            raise ValueError(
-                f"unknown shift_id {scope_id!r} "
-                f"(known: {', '.join(sorted(known)) or 'none'})"
-            )
-    
+    known_shifts = calendar_store.known_shift_ids(db)
+
+    if scope_type == "SHIFT" and scope_id not in known_shifts:
+        raise ValueError(
+            f"unknown shift_id {scope_id!r} "
+            f"(known: {', '.join(sorted(known_shifts)) or 'none'})"
+        )
+
     captured = baseline_store.capture(db)
     baselines = baseline_store.select(db, scope_type, scope_id, window_start, window_end)
     events = event_store.select_events(db, scope_type, scope_id, until=window_end)
+
+    consistency_flags = consistency.check_events(
+        events,
+        baselines=baseline_store.select_keys(db),
+        known_shift_ids=known_shifts,
+    )
 
     variance_rows = variance.compute_variance(baselines, events)
     oee_references = variance.extract_oee_reference(events)
@@ -102,6 +108,8 @@ def freeze_snapshot(
         "downtime_top": variance.top_downtime_reasons(events),
         "baselines_captured_this_call": captured,
         "events_considered": len(events),
+        "consistency_flags": consistency_flags,
+        "consistency_flag_count": len(consistency_flags),
     })
 
     snapshot = snapshot_store.upsert(db, {

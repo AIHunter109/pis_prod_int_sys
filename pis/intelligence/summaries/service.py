@@ -9,7 +9,7 @@ here — freezing is the snapshots workflow's job. All persistence goes through
 from datetime import datetime, timezone
 
 from intelligence import calendar as calendar_math
-from intelligence import variance
+from intelligence import variance, consistency
 from store import calendar as calendar_store
 from store import baselines as baseline_store
 from store import events as event_store
@@ -49,6 +49,12 @@ def build_summary(
     baselines = baseline_store.select(db, scope_type, scope_id, window_start, window_end)
     events = event_store.select_events(db, scope_type, scope_id, until=effective_end)
 
+    consistency_flags = consistency.check_events(
+        events,
+        baselines=baseline_store.select_keys(db),
+        known_shift_ids=calendar_store.known_shift_ids(db),
+    )
+
     variance_rows = variance.compute_variance(baselines, events)
     oee_references = variance.extract_oee_reference(events)
     downtime = variance.top_downtime_reasons(events)
@@ -76,6 +82,8 @@ def build_summary(
         "qty_variance_total": round(good_total - planned_total, 4),
         "mes_oee_references": oee_references,
         "downtime_top": downtime,
+        "consistency_flags": consistency_flags,
+        "consistency_flag_count": len(consistency_flags),
     }
 
 
