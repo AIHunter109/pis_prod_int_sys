@@ -48,7 +48,7 @@ APS + PIS schema.
 | `POST /api/v1/snapshots/freeze` | Freeze one scope (`WORK_ORDER`/`OPERATION`/`RESOURCE`/`SHIFT`/`WINDOW`) over a window: captures APS baselines, computes variance, stores the MES OEE reference, sets `is_finalized`, optionally emits the webhook. Re-freezing the same scope+window updates the same snapshot; a delivered webhook is never re-sent. |
 | `GET /api/v1/snapshots` | List frozen snapshots (filter `scope_type`, `scope_id`, `is_finalized`, `limit`). |
 | `GET /api/v1/snapshots/{snapshot_key}` | One frozen snapshot with its full `summary_data`. |
-| `GET /api/v1/summary/schedule-variance` | **Live** (non-frozen) variance for a scope: per-operation planned vs actual times/qty, status counts, downtime Pareto, MES OEE references. Params: one of `work_order_id`/`operation_id`/`resource_id`/`shift_id`, optional `window_start`/`window_end`. |
+| `GET /api/v1/summary/schedule-variance` | **Live** (non-frozen) variance for a scope: per-operation planned vs actual times/qty, status counts, downtime Pareto, MES OEE references, and advisory `consistency_flags` + `consistency_flag_count` (data-quality findings only — never a rejection, and MES still owns OEE). Params: one of `work_order_id`/`operation_id`/`resource_id`/`shift_id`, optional `window_start`/`window_end`. |
 | `GET /api/v1/summary/oee-reference` | Latest MES-reported OEE per resource (`resource_id` optional). `null` means MES could not calculate it — PIS never fills it in. |
 | `GET /api/v1/summary/downtime` | Downtime loss Pareto (reason → seconds + share). |
 | `GET /api/v1/calendar/shifts` | Shared factory shift definitions and schedules for APS/MES/PIS calendar alignment. |
@@ -82,6 +82,27 @@ Clients that send the Bearer token:
 - `curl`: `-H "Authorization: Bearer $PIS_API_TOKEN"`
 
 `GET /api/v1/health` stays open for container health checks.
+
+Optional auth smoke check (development stack only; do not restart the live
+`comp_demo` stack):
+
+```bash
+# Run from the pis/ directory.
+# Set a non-empty PIS_API_TOKEN in .env first.
+unset PIS_API_TOKEN
+docker compose up -d --build --force-recreate pis-backend
+until curl -fsS http://localhost:8001/api/v1/health >/dev/null; do sleep 1; done
+TOKEN="$(sed -n 's/^PIS_API_TOKEN=//p' .env | tail -n 1)"
+test -n "$TOKEN" || { echo "PIS_API_TOKEN is empty in .env"; exit 1; }
+
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  http://localhost:8001/api/v1/health                         # 200
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  http://localhost:8001/api/v1/calendar/shifts                # 401
+curl -sS -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer $TOKEN" \
+  http://localhost:8001/api/v1/calendar/shifts                # 200
+```
 
 ## Logging
 
@@ -199,7 +220,7 @@ PIS_E2E=1 E2E_DATE=2026-12-21 E2E_EMIT_WEBHOOK=false \
 ## E2E, replay & shift-close scripts
 
 ```bash
-cd pis
+# Run these commands from the pis/ directory.
 # full HTTP smoke test (safe by default: E2E_EMIT_WEBHOOK=false)
 bash scripts/e2e_smoke.sh
 

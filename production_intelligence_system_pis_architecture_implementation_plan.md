@@ -164,7 +164,9 @@ pis_prod_int_sys/
 - Idempotent snapshot webhook emitter (`PENDING`/`SENT`/`FAILED`, retry up to max attempts, never re-sends `SENT`).
 - `pis_bridge.receive_snapshot` validates and idempotently upserts `PIS Snapshot` by `event_id`.
 - Replay/disconnect simulator, webhook lifecycle test, safe HTTP smoke test, calendar-driven shift-close automation; opt-in `PIS_E2E=1` live checks.
-- SPC/consistency rules: not started (future work).
+- Optional `PIS_API_TOKEN` Bearer auth (health exempt), structured JSON request logging, and documented PostgreSQL backup/restore.
+- Data-consistency rules: advisory flags (`pis/intelligence/consistency.py`) for impossible quantities, out-of-range MES OEE, out-of-window timestamps, execution events without an APS baseline, and unknown/inactive shifts; surfaced in live summaries and new snapshot `summary_data`. Frozen rows are never backfilled, and MES remains the sole owner of the OEE formula.
+- SPC/control-limit rules: not started (future work).
 
 ### Intentional deviations from the original sketch
 

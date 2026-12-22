@@ -83,9 +83,9 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 
 ### Workstream E — Hygiene (parallel, cheap) ✅ **done** (2026-12-22)
 10. ~~Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.~~ → Architecture doc reconciled with actual `aps/` + `mes/` + `pis/` layout, MES-owns-OEE decision, phased status and intentional deviations.
-11. ~~API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.~~ → Optional `PIS_API_TOKEN` Bearer auth on `/api/v1/*` (health exempt), client updates (MES reporter and scripts; Flow tools already supported), JSON structured logging + request logs, PostgreSQL backup/restore notes in `pis/README.md`.
+11. ~~API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.~~ → Optional `PIS_API_TOKEN` Bearer auth on `/api/v1/*` (health exempt), client updates (MES reporter and scripts; Flow tools already supported), JSON structured logging + request logs, PostgreSQL backup/restore notes in `pis/README.md`. Dev-stack auth smoke check verified: health `200`, missing token `401`, valid Bearer token `200`; live `comp_demo` was not restarted.
 
-**Status:** Workstreams A–E are complete. PIS tests pass (opt-in live E2E remains gated by `PIS_E2E=1`). SPC/consistency rules remain future Phase 3 work.
+**Status:** Workstreams A–E are complete, plus the first Phase 3 slice (PIS-only live verification, shift-close scheduling, data-consistency rules). PIS tests pass (`94 passed, 4 skipped`; opt-in live E2E remains gated by `PIS_E2E=1`). SPC/control-limit rules remain future work.
 
 ---
 
@@ -96,10 +96,10 @@ cd ~/Programming/SHRDC_Internship/pis_prod_int_sys
 git log --oneline -6                      # confirm the 6 commits above
 git -C mes log --oneline -1               # confirm 4d4a374
 
-# Recreate test venv (the old /tmp venv is gone after shutdown):
-python3 -m venv /tmp/opencode/pis-venv
-/tmp/opencode/pis-venv/bin/pip install -r pis/requirements.txt -r pis/requirements-dev.txt
-cd pis && /tmp/opencode/pis-venv/bin/python -m pytest tests/ -q   # expect 68 passed, 4 skipped
+# Create a repository-local PIS test venv if needed:
+python3 -m venv pis/.venv
+pis/.venv/bin/pip install -r pis/requirements.txt -r pis/requirements-dev.txt
+cd pis && .venv/bin/python -m pytest tests/ -q   # expect 94 passed, 4 skipped
 
 # Bring the stack up (backend :8001, postgres :5432):
 docker compose -f pis/compose.yaml up -d --build
