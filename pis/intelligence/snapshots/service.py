@@ -22,7 +22,7 @@ import json
 import logging
 from datetime import datetime
 
-from intelligence import variance, consistency
+from intelligence import variance, consistency, spc
 from store import calendar as calendar_store
 from store import baselines as baseline_store
 from store import events as event_store
@@ -87,6 +87,7 @@ def freeze_snapshot(
         baselines=baseline_store.select_keys(db),
         known_shift_ids=known_shifts,
     )
+    spc_result = spc.evaluate_events(events)
 
     variance_rows = variance.compute_variance(baselines, events)
     oee_references = variance.extract_oee_reference(events)
@@ -110,6 +111,9 @@ def freeze_snapshot(
         "events_considered": len(events),
         "consistency_flags": consistency_flags,
         "consistency_flag_count": len(consistency_flags),
+        "spc_flags": spc_result["flags"],
+        "spc_flag_count": len(spc_result["flags"]),
+        "spc_series": spc_result["series"],
     })
 
     snapshot = snapshot_store.upsert(db, {
