@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from store.db import Database
 
@@ -90,4 +90,35 @@ def record_result(db: Database, *, event_id: str, status: str, attempt_count: in
 def select_retryable(db: Database, max_attempts: int) -> list[dict]:
     with db.cursor() as cur:
         cur.execute(SELECT_RETRYABLE_SQL, (max_attempts,))
+        return [dict(row) for row in cur.fetchall()]
+
+STATUS_SUMMARY_SQL = """
+SELECT status, count(*) AS count,
+       min(created_at) AS oldest_created_at,
+       max(last_attempt_at) AS newest_attempt_at
+FROM pis.erpnext_webhooks
+GROUP BY status
+ORDER BY status
+"""
+
+ATTENTION_SQL = """
+SELECT id, event_id, status, attempt_count, created_at, last_attempt_at, last_error
+FROM pis.erpnext_webhooks
+WHERE status = 'FAILED'
+   OR (status = 'PENDING' AND created_at < NOW() - %s)
+ORDER BY id
+"""
+
+
+def select_status_summary(db: Database) -> list[dict]:
+    """Per-status delivery counts and age bounds for monitoring."""
+    with db.cursor() as cur:
+        cur.execute(STATUS_SUMMARY_SQL)
+        return [dict(row) for row in cur.fetchall()]
+
+
+def select_attention(db: Database, stale_after: timedelta) -> list[dict]:
+    """Every FAILED row plus PENDING rows older than ``stale_after``."""
+    with db.cursor() as cur:
+        cur.execute(ATTENTION_SQL, (stale_after,))
         return [dict(row) for row in cur.fetchall()]
