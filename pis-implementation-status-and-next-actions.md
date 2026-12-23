@@ -93,14 +93,19 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 - The first webhook attempts correctly exposed that `pis_bridge` was not installed. After making Flow Agent sync optional without a model and installing the app, delivery succeeded (`SENT`, attempt 4); re-freeze returned the idempotent skip and the ERPNext snapshot count stayed at 1.
 - PIS webhook row `#40` for `SHIFT:A:2026-12-21` remains `PENDING` by choice. With `ERPNEXT_WEBHOOK_URL` empty, it stays queued. Since the row is stale, `check_webhooks.py` exits 1; documenting the intentional queue state does not change that result. Deliver it after configuring a target, or resolve it through the webhook lifecycle.
 
+### Step 5C backup/restore drill (2026-12-23)
+- Took a `pg_dump -Fc` logical backup of the live `pis-postgres` database and restored it with `pg_restore --no-owner --no-privileges --exit-on-error` into a disposable `apache/age:release_PG15_1.6.0` container started with `--network none`.
+- Verified all 19 `aps`/`factory`/`pis` tables, row counts (e.g. `production_events=44`, `intelligence_snapshots=10`, `erpnext_webhooks=8`, `schedule_baselines=12`, `shift_calendar=3`, `work_orders=6`) and MD5 content hashes matched the source database.
+- The only diff was an extra `extension=age` reported by the throwaway `apache/age` image; it is an image artifact, not a restore mismatch. PIS health stayed `200` and `comp_demo` was not touched.
+
 ---
 
 ## 3. Resume commands (after reboot)
 
 ```bash
 cd ~/Programming/SHRDC_Internship/pis_prod_int_sys
-git log --oneline -6                      # confirm the 6 commits above
-git -C mes log --oneline -1               # confirm 4d4a374
+git log --oneline -6                      # confirm recent PIS commits
+git -C mes log --oneline -1               # confirm a76db06
 
 # Create a repository-local PIS test venv if needed:
 python3 -m venv pis/.venv

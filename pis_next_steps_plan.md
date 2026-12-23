@@ -1,7 +1,7 @@
 # Production Intelligence System (PIS) — Next Steps & Roadmap Plan
 
 **Date:** 2026-12-23
-**Context:** Phases 1–2 and Workstreams A–E are complete; the first Phase 3 consistency/SPC slice and webhook verification on the disposable non-`comp_demo` bench are complete.
+**Context:** Phases 1–2 and Workstreams A–E are complete; the first Phase 3 consistency/SPC slice and webhook verification on the disposable non-`comp_demo` bench are complete; the PostgreSQL backup/restore drill passed on a disposable instance.
 **Protected Environment:** Never touch or restart the live `comp_demo` stack (ERPNext + `mes_oee` on port `8000`).
 
 **Scope decision (2026-12-22):** `erpsim` is not required for PIS work. It is a packaged simulation fixture that depends on the owner's live ERPNext image and data (bundle/seed from another device). Defer `erpsim` until a full simulated factory demo is needed. Step 1 is split into a PIS-only pass (now) and a deferred full-ERPNext pass.
@@ -84,9 +84,9 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 * Keep the shared PostgreSQL persistence layer durable and prepare clean ingestion paths for future PLC/edge simulators.
 
 ### Action Items
-* **Database Backup & Restore Drills**
+* **Database Backup & Restore Drills** ✅ **verified (2026-12-23)**
   * Schedule regular `pg_dump` backups for the shared `aps`, `factory`, and `pis` schemas using the commands documented in `pis/README.md`.
-  * Test restoring a backup into a disposable Postgres container and verify row counts and schema integrity.
+  * ✅ Restored a live `pg_dump -Fc` backup into a disposable `--network none` PostgreSQL container and verified all 19 `aps`/`factory`/`pis` tables, row counts and content hashes matched. (The `apache/age` throwaway image also lists its built-in `age` extension; expected image artifact.)
 * **Webhook & Log Monitoring**
   * Periodically inspect `pis.erpnext_webhooks` for stuck `PENDING` or `FAILED` rows and validate retry behavior.
   * Retain structured JSON request logs for tracing `event_id` flows across outages and delayed replays.
@@ -94,7 +94,7 @@ Future work: richer SPC rules/control-limit policies and operational review of a
   * Onboard new R&D rigs or edge simulators strictly through `POST /api/v1/events` using deterministic `event_id` keys and timezone-aware `occurred_at` timestamps—no direct writes to PostgreSQL tables.
 
 ### Acceptance Criteria
-* A documented backup/restore test succeeds cleanly on a disposable instance.
+* ✅ A documented backup/restore test succeeds cleanly on a disposable instance (2026-12-23).
 * All current and future data producers use the same HTTP contract and timestamp rules.
 
 ---
@@ -104,6 +104,6 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 1. ✅ **Step 1A — PIS-only live verification & `shift_close.py` scheduling** (no erpsim)
 2. ✅ **Data-Consistency Rules** in `pis/intelligence/` + unit tests
 3. ✅ **SPC / Control-Limit Rules** + summary/snapshot integration
-4. **Frappe Flow Agent Hardening & Multi-Shift Reporter Checks** (Flow Agent requires a configured model)
-5. **Backup/Restore Drill & Edge/PLC Adapter Readiness**
+4. ✅ **Frappe Flow Agent Hardening & Multi-Shift Reporter Checks** (Flow Agent live test still requires a configured model)
+5. 🔶 **Backup/Restore Drill ✅ (2026-12-23) — Edge/PLC Adapter Readiness remains**
 6. **Deferred — Step 1B Flow Agent verification** until a Flow Model is configured

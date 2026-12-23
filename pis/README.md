@@ -203,6 +203,16 @@ docker run --rm -v <volume-name>:/data:ro -v "$PWD/backups":/backup alpine \
 docker start pis-postgres
 ```
 
+### Restore drill (verified 2026-12-23)
+
+A logical backup was restored into a disposable `--network none`
+`apache/age:release_PG15_1.6.0` container with
+`pg_restore --no-owner --no-privileges --exit-on-error`. All 19
+`aps`/`factory`/`pis` tables, row counts and content hashes matched the
+source. When diffing `pg_extension`, expect the throwaway `apache/age` image
+to report its built-in `age` extension in addition to `plpgsql`; that is an
+image artifact, not a restore mismatch.
+
 ## MES integration
 
 MES pushes its reports with `../mes/tools/pis_oee_reporter.py` (pulls
