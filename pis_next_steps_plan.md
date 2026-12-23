@@ -1,7 +1,7 @@
 # Production Intelligence System (PIS) — Next Steps & Roadmap Plan
 
-**Date:** 2026-12-22  
-**Context:** Phases 1–2 and Workstreams A–E are complete; the PIS side of Phase 3 (idempotent webhooks, frozen snapshots, replay simulators, shift-close automation, optional `PIS_API_TOKEN` auth, and structured JSON logging) is complete.  
+**Date:** 2026-12-23
+**Context:** Phases 1–2 and Workstreams A–E are complete; the first Phase 3 consistency/SPC slice and webhook verification on the disposable non-`comp_demo` bench are complete.
 **Protected Environment:** Never touch or restart the live `comp_demo` stack (ERPNext + `mes_oee` on port `8000`).
 
 **Scope decision (2026-12-22):** `erpsim` is not required for PIS work. It is a packaged simulation fixture that depends on the owner's live ERPNext image and data (bundle/seed from another device). Defer `erpsim` until a full simulated factory demo is needed. Step 1 is split into a PIS-only pass (now) and a deferred full-ERPNext pass.
@@ -12,7 +12,7 @@
 
 ### Objectives
 * Prove PIS auth, ingestion, snapshots, replay idempotency, shift-close automation, and webhook lifecycle inside the non-`comp_demo` environment without needing `erpsim`.
-* Keep full ERPNext + Frappe Flow verification as a separate, deferred gate that can use the existing `frappe_docker` bench or an `erpsim` bundle later.
+* Keep agent-level Frappe Flow verification gated on configuring a Flow Model; the disposable bench webhook, Flow Tools, and Skill checks are complete.
 
 ### Action Items — 1A: PIS-only verification (now)
 * **Safety wiring**
@@ -28,35 +28,31 @@
   * Verify UTC query formatting (`Z` or `%2B` instead of raw `+`) across automated callers.
   * Keep the cron/runner template ready; enable webhook emission only after a non-`comp_demo` target is wired.
 
-### Action Items — 1B: Full ERPNext/Frappe Flow verification (deferred)
-* Provision a non-`comp_demo` ERPNext bench (lightweight `frappe_docker` bench first; `erpsim` bundle optional).
-* Configure `ERPNEXT_WEBHOOK_URL` / `ERPNEXT_WEBHOOK_TOKEN`, install/migrate `pis_bridge`, and verify the `PIS Snapshot` DocType.
-* Run smoke/lifecycle/replay against the target; verify `SENT`, retry behavior, and zero duplicate `PIS Snapshot` rows after re-freezing.
-* Run the opt-in live pytest suite (`PIS_E2E=1`) and verify Frappe Flow live/frozen freshness disclosure.
+### Action Items — 1B: Full ERPNext/Frappe Flow verification (partially verified)
+* ✅ Provisioned the disposable non-`comp_demo` `pis_ref` bench and installed `pis_bridge` on site `pisbridge`.
+* ✅ Configured the webhook target and verified delivery to `PIS Snapshot` (`SENT`, one row); re-freezing the same scope returned the idempotent skip without a duplicate.
+* ✅ Confirmed the four PIS Flow Tools and `production-rundown` Flow Skill are registered.
+* ⏳ Configure/enable a Flow Model, then migrate and verify the production-analyst agent's live/frozen freshness disclosure.
+* ⏳ Run the opt-in live pytest suite (`PIS_E2E=1`) when a suitable target is configured.
 
 ### Acceptance Criteria
 * **1A (now):** health `200`; unauthenticated API `401`; authenticated `200`; isolated live scripts pass; shift-close freezes the expected `SHIFT` window and queues a `PENDING` delivery; no new webhook traffic reaches `comp_demo`; structured logs present; tests green.
-* **1B (deferred):** webhook reaches a non-`comp_demo` ERPNext target as `SENT`, duplicate `PIS Snapshot` count is zero, and Frappe Flow distinguishes provisional live data from confirmed frozen snapshots.
+* **1B:** Webhook delivery and idempotent re-freeze are verified on the disposable non-`comp_demo` bench. Remaining: configure a Flow Model to register/test the agent and run opt-in live pytest when appropriate.
 
 ---
 
-## 2. SPC & Data-Consistency Rules (Remaining Phase 3 Work)
+## 2. SPC & Data-Consistency Rules (first slice complete)
 
 ### Objectives
-* Add lightweight data-consistency checks and foundational SPC/control-limit rules inside `pis/intelligence/` without breaking the 3-layer DAG (`pis/tests/test_layering.py`) or recomputing MES-owned OEE math.
+* Maintain and extend the advisory data-consistency and SPC/control-limit rules inside `pis/intelligence/` without breaking the 3-layer DAG (`pis/tests/test_layering.py`) or recomputing MES-owned OEE math.
 
-### Action Items
-* **Data-Consistency Checks (First Pass)**
-  * Flag impossible or negative quantities (`good_qty`, `scrap_qty`) and out-of-range `mes_oee_pct` values.
-  * Detect stale or out-of-window `occurred_at` bursts arriving after outages or disconnects.
-  * Detect missing `aps` schedule baseline coverage when execution events reference unknown work orders/operations.
-  * Flag conflicting `shift_id` reports relative to `factory.shift_calendar`.
-* **Foundational SPC / Control-Limit Rules**
-  * Implement pure, deterministic rule functions in `pis/intelligence/` (e.g., rolling mean/variance, threshold breaches, run rules) backed by read-only queries from `pis/store/`.
-  * Surface anomalies/flags inside live summaries and snapshot `summary_data` without mutating already-finalized (`is_frozen: true`) historical snapshots.
-* **Testing & Layering**
-  * Add unit tests covering consistency flags, boundary conditions, and immutable frozen snapshots.
-  * Confirm `pis/tests/test_layering.py` continues to enforce zero SQL outside `store/` and zero upward/cyclic imports.
+### Completed first slice
+* **Data consistency:** advisory findings cover impossible quantities, out-of-range MES OEE, out-of-window timestamps, missing APS baselines, and unknown/inactive shifts.
+* **SPC:** deterministic threshold/control-limit, run, and trend flags are emitted with `spc_series` sample size and control-limit context.
+* **Summary/freeze wiring:** flags are included in live summaries and new snapshot `summary_data`; frozen rows are not backfilled, and MES remains the sole owner of OEE.
+* **Tests/layering:** focused consistency/SPC wiring and layering tests cover these contracts.
+
+Future work: richer SPC rules/control-limit policies and operational review of advisory findings.
 
 ### Acceptance Criteria
 * Consistency warnings and SPC flags appear cleanly in API summary payloads while leaving MES as the sole owner of the OEE formula.
@@ -105,9 +101,9 @@
 
 ## Recommended Execution Order
 
-1. **Step 1A — PIS-only live verification & `shift_close.py` scheduling** (now; no erpsim)
-2. **Data-Consistency Rules** in `pis/intelligence/` + unit tests
-3. **SPC / Control-Limit Rules** + summary/snapshot integration
-4. **Frappe Flow Hardening & Multi-Shift Reporter Checks** (needs non-`comp_demo` bench)
+1. ✅ **Step 1A — PIS-only live verification & `shift_close.py` scheduling** (no erpsim)
+2. ✅ **Data-Consistency Rules** in `pis/intelligence/` + unit tests
+3. ✅ **SPC / Control-Limit Rules** + summary/snapshot integration
+4. **Frappe Flow Agent Hardening & Multi-Shift Reporter Checks** (Flow Agent requires a configured model)
 5. **Backup/Restore Drill & Edge/PLC Adapter Readiness**
-6. **Deferred — Step 1B full ERPNext/Frappe Flow loop** once `frappe_docker` bench or `erpsim` bundle is ready
+6. **Deferred — Step 1B Flow Agent verification** until a Flow Model is configured

@@ -1,8 +1,8 @@
 # PIS Implementation — Status Assessment & Next Actions
 
-**Updated:** 2026-12-22 · **Repo:** `~/Programming/SHRDC_Internship/pis_prod_int_sys`
+**Updated:** 2026-12-23 · **Repo:** `~/Programming/SHRDC_Internship/pis_prod_int_sys`
 **Pairs with:** `production_intelligence_system_pis_architecture_implementation_plan.md` (repo root)
-**Branch:** `feat/pis-workstream-e` (root) + nested `mes/` repo branch `Main`
+**Branch:** `main` (root) + nested `mes/` repo branch `Main`
 
 ---
 
@@ -31,7 +31,7 @@ The architecture doc defines 3 phases. Verdict: **Phases 1 and 2 complete; Phase
 | ERPNext ingestion of webhooks (Trace B step 3) | ✅ `pis_bridge.receive_snapshot` validates, persists, and idempotently upserts `PIS Snapshot` documents |
 | MES→PIS OEE reporting | ✅ `mes/tools/pis_oee_reporter.py` + `pis_mes_net` network wiring (erpsim bench joins) |
 | Simulators (out-of-order/disconnect/retry) | ✅ `pis/scripts/e2e_smoke.sh`, `webhook_lifecycle.py`, `replay_simulator.py`, `shift_close.py`; pytest-runnable with `PIS_E2E=1` |
-| SPC/consistency rules | ❌ Not started |
+| SPC/consistency rules | ✅ Advisory consistency and SPC flags are surfaced in live summaries and new snapshot `summary_data`; `spc_series` carries the sample size and control limits used. |
 
 ### Two intentional deviations (documented in the architecture doc)
 1. Doc's `engine/` "pure A/P/Q/OEE math" superseded: **MES owns the OEE formula**; PIS stores `mes_oee_pct` as a reference metric and only computes variance/Pareto.
@@ -85,7 +85,13 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 10. ~~Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.~~ → Architecture doc reconciled with actual `aps/` + `mes/` + `pis/` layout, MES-owns-OEE decision, phased status and intentional deviations.
 11. ~~API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.~~ → Optional `PIS_API_TOKEN` Bearer auth on `/api/v1/*` (health exempt), client updates (MES reporter and scripts; Flow tools already supported), JSON structured logging + request logs, PostgreSQL backup/restore notes in `pis/README.md`. Dev-stack auth smoke check verified: health `200`, missing token `401`, valid Bearer token `200`; live `comp_demo` was not restarted.
 
-**Status:** Workstreams A–E are complete, plus the first Phase 3 slice (PIS-only live verification, shift-close scheduling, data-consistency rules). PIS tests pass (`94 passed, 4 skipped`; opt-in live E2E remains gated by `PIS_E2E=1`). SPC/control-limit rules remain future work.
+**Status:** Workstreams A–E and the first Phase 3 consistency/SPC slice are complete. PIS tests pass (`143 passed, 4 skipped`; opt-in live E2E remains gated by `PIS_E2E=1`). The non-`comp_demo` `pisbridge` bench accepted a finalized snapshot; re-freeze was idempotent with one ERPNext row.
+
+### Step 4 hardening and live verification (2026-12-23)
+- Added Flow guidance to report non-empty `consistency_flags` and `spc_flags` as advisory findings, using matching `spc_series` limits when explaining SPC.
+- Confirmed the four PIS Flow Tools and `production-rundown` Flow Skill are registered on `pisbridge`. The production-analyst Flow Agent remains unsynced until a Flow Model is configured.
+- The first webhook attempts correctly exposed that `pis_bridge` was not installed. After making Flow Agent sync optional without a model and installing the app, delivery succeeded (`SENT`, attempt 4); re-freeze returned the idempotent skip and the ERPNext snapshot count stayed at 1.
+- No matching `SHIFT:A:2026-12-21` PENDING delivery was present in the active PIS database during this check; no extra delivery was attempted.
 
 ---
 
