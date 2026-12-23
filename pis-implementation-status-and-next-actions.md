@@ -91,7 +91,7 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 - Added Flow guidance to report non-empty `consistency_flags` and `spc_flags` as advisory findings, using matching `spc_series` limits when explaining SPC.
 - Confirmed the four PIS Flow Tools and `production-rundown` Flow Skill are registered on `pisbridge`. The production-analyst Flow Agent remains unsynced until a Flow Model is configured.
 - The first webhook attempts correctly exposed that `pis_bridge` was not installed. After making Flow Agent sync optional without a model and installing the app, delivery succeeded (`SENT`, attempt 4); re-freeze returned the idempotent skip and the ERPNext snapshot count stayed at 1.
-- No matching `SHIFT:A:2026-12-21` PENDING delivery was present in the active PIS database during this check; no extra delivery was attempted.
+- PIS webhook row `#40` for `SHIFT:A:2026-12-21` remains `PENDING` by choice. With `ERPNEXT_WEBHOOK_URL` empty, it stays queued. Since the row is stale, `check_webhooks.py` exits 1; documenting the intentional queue state does not change that result. Deliver it after configuring a target, or resolve it through the webhook lifecycle.
 
 ---
 
@@ -105,7 +105,7 @@ git -C mes log --oneline -1               # confirm 4d4a374
 # Create a repository-local PIS test venv if needed:
 python3 -m venv pis/.venv
 pis/.venv/bin/pip install -r pis/requirements.txt -r pis/requirements-dev.txt
-cd pis && .venv/bin/python -m pytest tests/ -q   # expect 94 passed, 4 skipped
+cd pis && .venv/bin/python -m pytest tests/ -q   # expect 143 passed, 4 skipped
 
 # Bring the stack up (backend :8001, postgres :5432):
 docker compose -f pis/compose.yaml up -d --build
