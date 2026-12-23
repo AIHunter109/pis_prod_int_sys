@@ -114,6 +114,51 @@ and `duration_ms`. `LOG_LEVEL` controls verbosity. Follow logs with:
 docker logs -f pis-backend
 ```
 
+## Monitoring & log retention
+
+The read-only webhook delivery monitor exits with status `1` when any delivery
+needs attention:
+
+```bash
+cd pis
+.venv/bin/python scripts/check_webhooks.py       # human-readable summary
+.venv/bin/python scripts/check_webhooks.py --json # machine-readable report
+```
+
+Cron example (every 15 minutes):
+
+```cron
+*/15 * * * * cd /path/to/pis_prod_int_sys/pis && .venv/bin/python scripts/check_webhooks.py >> /var/log/pis-webhook-monitor.log 2>&1
+```
+
+- `PENDING` rows older than `--stale-minutes` (default 15) usually mean
+  `ERPNEXT_WEBHOOK_URL` is empty. The queued delivery is attempted when that
+  snapshot is re-frozen after a target is configured.
+- `FAILED` rows below `ERPNEXT_WEBHOOK_MAX_ATTEMPTS` can be retried with
+  `webhooks.erpnext.retry_failed()` (see `scripts/webhook_lifecycle.py`);
+  rows at or above the limit need manual inspection of `last_error`.
+
+Backend logs are JSON lines on container stdout/stderr, subject to Docker's
+logging driver. Check the configured driver/rotation and query recent request
+lines with:
+
+```bash
+docker inspect pis-backend --format '{{json .HostConfig.LogConfig}}'
+docker logs --since 24h pis-backend | grep '"message":"request"' | tail -20
+docker logs --since 24h pis-backend | grep '/api/v1/snapshots/freeze' | tail -10
+```
+
+If the Docker daemon has no log rotation configured, add this under the
+`pis-backend` service in `compose.yaml` and recreate that service to apply it:
+
+```yaml
+logging:
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+```
+
 ## PostgreSQL backup & restore
 
 The database lives in the Docker volume mounted at `/var/lib/postgresql/data`
