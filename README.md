@@ -160,6 +160,45 @@ no filled Job Cards for the window - the relay is a no-op then.
 2026-12-28 scope decision: it needs the owner's bundled ERPNext image/seed
 from the demo device. See `mes/sim/README.md` and `installer-roadmap.md`.
 
+## ERPNext → APS sync (optional, phase 4)
+
+The pull-sync tool `aps/tools/erpnext_aps_sync.py` copies ERPNext Work Orders
+(with their operations), Workstations and Items into the `aps.*` tables
+through the APS CRUD API (no new SQL; solver tables and `pis.*` are never
+touched). It is read-only against ERPNext and idempotent: unchanged rows are
+skipped, cancelled/invalid work orders are reported and skipped, and nothing
+is ever deleted.
+
+```bash
+# read-only diff (default; writes nothing, never advances the cursor):
+python3 aps/tools/erpnext_aps_sync.py --dry-run
+# write new/changed rows and advance the incremental cursor:
+python3 aps/tools/erpnext_aps_sync.py --apply
+# installer check (read-only dry-run over the full dataset):
+./install.sh --verify-only --with-aps-sync
+Environment: MES_BASE_URL + APS_BASE_URL (or --mes-url/--aps-url;
+the installer derives APS_BASE_URL from APS_HTTP_PORT), and
+MES_API_KEY/MES_API_SECRET (falls back to ERPNEXT_WEBHOOK_TOKEN,
+logged). --since ISO and --tables wo,ops,resources,items,dependencies
+narrow a run; the cursor lives in .aps_sync_state.json (gitignored) and is
+only advanced by a full --apply run.
+Scheduling stays manual. Example, sync every 15 minutes:
+*/15 * * * * cd /path/to/pis_prod_int_sys && set -a && . ./.env && set +a && MES_BASE_URL="$MES_BASE_URL" APS_BASE_URL="http://localhost:$APS_HTTP_PORT" python3 aps/tools/erpnext_aps_sync.py --apply >> aps_sync.log 2>&1
+Notes: ERPNext remains the source of truth for synced columns; synced rows
+coexist with any pre-existing APS rows (mock/E2E ids do not collide). Work
+Order status mapping is Draft→Draft, Not Started/Submitted/Stopped→Approved,
+In Process→In Progress, Completed→Done (Cancelled skipped). Operation
+durations scale time_in_mins by Work Order quantity. Due dates use
+planned_end_date (converted from the site timezone to naive UTC). Set
+INCLUDE_DUE_DATES=true in the root .env to make the solver optimize
+against those deadlines. See erpnext-aps-data-bridge-plan.md for the
+design record.
+And update the "Further reading" list:
+
+```markdown
+- `erpnext-aps-data-bridge-plan.md` - ERPNext → APS sync design record (pull-sync via APS CRUD)
+- `installer-roadmap.md` - installer phase plan, deferred backlog, standing guardrails
+
 ## Further reading
 
 - `installer-roadmap.md` - installer phase plan, deferred backlog (incl. the
