@@ -1,1 +1,14 @@
+# Nested MES repository (separate remote; managed independently).
 mes/
+
+# Local environment files and installer artifacts (never commit secrets).
+.env
+.env.bak.*
+!.env.example
+install.log
+install-windows.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
