@@ -13,9 +13,16 @@ because APS stores its timestamps as naive UTC.
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
+import json
 import math
 import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+import warnings as pywarnings
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTC = dt.timezone.utc
@@ -37,13 +44,11 @@ OPERATION_STATUS = {
 }
 
 
-def site_timezone(name: str | None = None) -> ZoneInfo:
-    """Return the configured MES site timezone, defaulting to Kuala Lumpur."""
-    timezone_name = (name or os.environ.get("MES_TZ") or DEFAULT_MES_TZ).strip()
+def _zoneinfo(timezone_name: str) -> ZoneInfo:
     try:
         return ZoneInfo(timezone_name)
     except ZoneInfoNotFoundError as exc:
-        raise ValueError(f"Unknown MES_TZ timezone: {timezone_name!r}") from exc
+        raise ValueError(f"Unknown timezone: {timezone_name!r}") from exc
 
 
 def _site_datetime(value: str | dt.datetime, tz: ZoneInfo) -> dt.datetime:
@@ -260,3 +265,394 @@ def item_row(item: dict) -> dict:
         "name": item["item_name"],
         "sku": item["item_code"],
     }
+
+
+TABLE_ORDER = (
+    "resources",
+    "items",
+    "work_orders",
+    "operations",
+    "operation_dependencies",
+)
+TABLE_ALIASES = {
+    "wo": "work_orders",
+    "ops": "operations",
+    "dependencies": "operation_dependencies",
+}
+TABLE_LABELS = {"operation_dependencies": "dependencies"}
+TABLE_KEYS = {"operation_dependencies": ("upstream_op_id", "downstream_op_id")}
+WORK_ORDER_FIELDS = [
+    "name",
+    "production_item",
+    "qty",
+    "status",
+    "planned_start_date",
+    "planned_end_date",
+    "modified",
+]
+WORKSTATION_FIELDS = ["name", "workstation_name", "disabled", "workstation_type"]
+ITEM_FIELDS = ["name", "item_name", "item_code"]
+PAGE_LENGTH = 100
+
+def _row_key(row: dict, key_fields: tuple[str, ...]) -> str:
+    try:
+        return "|".join(str(row[field]) for field in key_fields)
+    except (KeyError, TypeError) as exc:
+        raise RuntimeError(f"row is missing key field(s) {key_fields}") from exc
+
+def _sync_timeout() -> float:
+    value = os.environ.get("SYNC_TIMEOUT", "15")
+    try:
+        timeout = float(value)
+    except ValueError as exc:
+        raise ValueError(f"SYNC_TIMEOUT must be a positive number, got {value!r}") from exc
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(f"SYNC_TIMEOUT must be a positive number, got {value!r}")
+    return timeout
+
+
+def erp_headers() -> dict[str, str]:
+    """Build the ERPNext token-auth header from configured credentials."""
+    api_key = os.environ.get("MES_API_KEY", "").strip()
+    api_secret = os.environ.get("MES_API_SECRET", "").strip()
+    if api_key and api_secret:
+        token = f"{api_key}:{api_secret}"
+    elif api_key or api_secret:
+        raise ValueError("Set both MES_API_KEY and MES_API_SECRET")
+    else:
+        token = os.environ.get("ERPNEXT_WEBHOOK_TOKEN", "").strip()
+        if ":" not in token:
+            raise ValueError(
+                "Set MES_API_KEY and MES_API_SECRET, or ERPNEXT_WEBHOOK_TOKEN as key:secret"
+            )
+        key, secret = token.split(":", 1)
+        if not key or not secret:
+            raise ValueError("ERPNEXT_WEBHOOK_TOKEN must contain a non-empty key:secret pair")
+    return {"Authorization": f"token {token}"}
+
+
+def _get_json(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> dict:
+    request = urllib.request.Request(url, headers=headers or {}, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=_sync_timeout() if timeout is None else timeout) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"GET {url} failed with HTTP {exc.code}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"GET {url} failed: {exc.reason}") from exc
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"GET {url} returned invalid JSON") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError(f"GET {url} returned JSON that is not an object")
+    return result
+
+
+def _erp_get(base: str, path: str, params: dict | None = None) -> dict:
+    """GET an ERPNext resource, JSON-encoding structured query parameters."""
+    encoded_params = {}
+    for key, value in (params or {}).items():
+        encoded_params[key] = (
+            json.dumps(value, separators=(",", ":"))
+            if isinstance(value, (list, dict))
+            else str(value)
+        )
+    url = f"{base.rstrip('/')}/{urllib.parse.quote(path.lstrip('/'), safe='/')}"
+    if encoded_params:
+        url = f"{url}?{urllib.parse.urlencode(encoded_params)}"
+    return _get_json(url, headers=erp_headers())
+
+
+def site_timezone(base: str) -> ZoneInfo:
+    """Read the ERPNext site's timezone, falling back to ``MES_TZ`` if needed."""
+    fallback_name = os.environ.get("MES_TZ", DEFAULT_MES_TZ).strip()
+    try:
+        response = _erp_get(
+            base,
+            "/api/resource/System Settings/System Settings",
+            {"fields": ["time_zone"]},
+        )
+        timezone_name = (response.get("data") or {}).get("time_zone")
+        if timezone_name:
+            try:
+                return _zoneinfo(timezone_name)
+            except ValueError:
+                if not os.environ.get("MES_TZ"):
+                    raise
+                pywarnings.warn(
+                    f"ERPNext returned unknown timezone {timezone_name!r}; "
+                    f"using MES_TZ={fallback_name!r}",
+                    RuntimeWarning,
+                )
+        else:
+            raise RuntimeError("System Settings response did not contain time_zone")
+    except (RuntimeError, ValueError, TypeError) as exc:
+        if not os.environ.get("MES_TZ"):
+            raise
+        pywarnings.warn(
+            f"Could not read ERPNext site timezone ({exc}); using MES_TZ={fallback_name!r}",
+            RuntimeWarning,
+        )
+    return _zoneinfo(fallback_name)
+
+
+def _resource_list(
+    base: str,
+    doctype: str,
+    fields: list[str],
+    *,
+    filters: list | None = None,
+    order_by: str | None = None,
+) -> list[dict]:
+    rows = []
+    start = 0
+    while True:
+        params = {
+            "fields": fields,
+            "limit_page_length": PAGE_LENGTH,
+            "limit_start": start,
+        }
+        if filters:
+            params["filters"] = filters
+        if order_by:
+            params["order_by"] = order_by
+        response = _erp_get(base, f"/api/resource/{doctype}", params)
+        page = response.get("data")
+        if not isinstance(page, list):
+            raise RuntimeError(f"ERPNext {doctype} list response did not contain a data list")
+        rows.extend(page)
+        if len(page) < PAGE_LENGTH:
+            return rows
+        start += len(page)
+
+
+def list_work_orders(base: str, since: str | None = None) -> list[dict]:
+    filters = [["modified", ">", since]] if since else None
+    return _resource_list(
+        base,
+        "Work Order",
+        WORK_ORDER_FIELDS,
+        filters=filters,
+        order_by="modified asc",
+    )
+
+
+def get_work_order(base: str, name: str) -> dict:
+    encoded_name = urllib.parse.quote(name, safe="")
+    response = _erp_get(base, f"/api/resource/Work Order/{encoded_name}")
+    work_order = response.get("data")
+    if not isinstance(work_order, dict):
+        raise RuntimeError(f"ERPNext Work Order {name!r} response did not contain a document")
+    operations = work_order.get("operations")
+    if operations is not None and not isinstance(operations, list):
+        raise RuntimeError(f"ERPNext Work Order {name!r} operations is not a list")
+    work_order["operations"] = operations or []
+    return work_order
+
+
+def list_workstations(base: str) -> list[dict]:
+    return _resource_list(base, "Workstation", WORKSTATION_FIELDS)
+
+
+def list_items(base: str) -> list[dict]:
+    return _resource_list(base, "Item", ITEM_FIELDS)
+
+
+def pull_all(
+    base: str,
+    since: str | None = None,
+    *,
+    warnings: list[str] | None = None,
+    metadata: dict | None = None,
+) -> dict[str, list[dict]]:
+    """Pull and map all source rows; metadata receives the maximum raw cursor."""
+    warnings = warnings if warnings is not None else []
+    metadata = metadata if metadata is not None else {}
+    work_orders = list_work_orders(base, since)
+    max_modified = max(
+        (row["modified"] for row in work_orders if row.get("modified")),
+        default=None,
+    )
+    workstations = list_workstations(base)
+    items = list_items(base)
+    known_workstations = {row["name"] for row in workstations if row.get("name")}
+    tz = site_timezone(base)
+
+    tables = {
+        "resources": [resource_row(row) for row in workstations],
+        "items": [item_row(row) for row in items],
+        "work_orders": [],
+        "operations": [],
+        "operation_dependencies": [],
+    }
+
+    for listed_work_order in work_orders:
+        name = listed_work_order.get("name")
+        if not name:
+            _warn(warnings, "ERPNext returned a Work Order without a name; skipped")
+            continue
+        detail = get_work_order(base, name)
+        mapped_work_order = work_order_row(detail, tz=tz, warnings=warnings)
+        if mapped_work_order is None:
+            continue
+        mapped_operations = operation_rows(
+            detail,
+            warnings=warnings,
+            known_workstations=known_workstations,
+        )
+        tables["work_orders"].append(mapped_work_order)
+        tables["operations"].extend(mapped_operations)
+        tables["operation_dependencies"].extend(dependency_rows(mapped_operations))
+
+    metadata["max_modified"] = max_modified
+    return tables
+
+
+def fetch_aps(aps_base: str, table: str) -> dict[str, dict]:
+    """Fetch one APS table and index its rows by its primary key."""
+    path = f"{aps_base.rstrip('/')}/api/v1/{urllib.parse.quote(table, safe='')}"
+    response = _get_json(path)
+    rows = response.get("data")
+    if not isinstance(rows, list):
+        raise RuntimeError(f"APS {table} response did not contain a data list")
+    key_fields = TABLE_KEYS.get(table, ("id",))
+    return {_row_key(row, key_fields): row for row in rows}
+
+def _normalize_like(value, expected):
+    if expected is None:
+        return value
+    if isinstance(expected, bool):
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"true", "1", "yes", "on"}:
+                return True
+            if normalized in {"false", "0", "no", "off"}:
+                return False
+        if isinstance(value, (bool, int)):
+            return bool(value)
+        return value
+    if isinstance(expected, int) and not isinstance(expected, bool):
+        try:
+            return int(value)
+        except (TypeError, ValueError, OverflowError):
+            return value
+    if isinstance(expected, float):
+        try:
+            return float(value)
+        except (TypeError, ValueError, OverflowError):
+            return value
+    if isinstance(expected, str):
+        return str(value) if value is not None else None
+    return value
+
+
+def diff_table(desired: list[dict], current: dict[str, dict], *, table: str = "") -> dict:
+    """Classify desired rows as new, changed, or unchanged against APS rows."""
+    key_fields = TABLE_KEYS.get(table, ("id",))
+    new = []
+    changed = []
+    unchanged = 0
+    for desired_row in desired:
+        row_id = _row_key(desired_row, key_fields)
+        current_row = current.get(row_id)
+        if current_row is None:
+            new.append(desired_row)
+            continue
+        differences = {}
+        for field, new_value in desired_row.items():
+            old_value = current_row.get(field)
+            if _normalize_like(old_value, new_value) != _normalize_like(new_value, new_value):
+                differences[field] = (old_value, new_value)
+        if differences:
+            changed.append((row_id, differences))
+        else:
+            unchanged += 1
+    return {"new": new, "changed": changed, "unchanged": unchanged}
+
+def _read_cursor(path: str) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as state_file:
+            state = json.load(state_file)
+    except FileNotFoundError:
+        return None
+    if not isinstance(state, dict):
+        raise ValueError(f"State file {path!r} must contain a JSON object")
+    cursor = state.get("modified")
+    if cursor is not None and not isinstance(cursor, str):
+        raise ValueError(f"State file {path!r} has a non-string modified cursor")
+    return cursor
+
+
+def _parse_tables(values: list[str] | None) -> list[str]:
+    if not values:
+        return list(TABLE_ORDER)
+    selected = []
+    for value in values:
+        for raw_name in value.split(","):
+            name = raw_name.strip()
+            name = TABLE_ALIASES.get(name, name)
+            if name not in TABLE_ORDER:
+                raise ValueError(
+                    f"Unknown table {name!r}; choose from wo, ops, resources, items, dependencies"
+                )
+            if name not in selected:
+                selected.append(name)
+    return [name for name in TABLE_ORDER if name in selected]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Pull ERPNext records and preview APS changes.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--dry-run", action="store_true", dest="dry_run", default=True)
+    modes.add_argument("--apply", action="store_true", help="Reserved for the Phase 3 write path.")
+    parser.add_argument("--tables", nargs="+", help="Comma-separated table names or aliases.")
+    parser.add_argument("--since", help="Only include Work Orders modified after this value.")
+    parser.add_argument("--state", default=".aps_sync_state.json", help="Cursor state path.")
+    parser.add_argument("--mes-url", default=os.environ.get("MES_BASE_URL"))
+    parser.add_argument("--aps-url", default=os.environ.get("APS_BASE_URL"))
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.apply:
+        print("--apply is not available until the Phase 3 write path is implemented.", file=sys.stderr)
+        return 1
+    if not args.mes_url or not args.aps_url:
+        print("MES URL and APS URL are required (--mes-url/--aps-url or environment variables).", file=sys.stderr)
+        return 1
+
+    try:
+        tables_to_diff = _parse_tables(args.tables)
+        since = args.since if args.since is not None else _read_cursor(args.state)
+        warning_list = []
+        metadata = {}
+        desired_tables = pull_all(
+            args.mes_url,
+            since,
+            warnings=warning_list,
+            metadata=metadata,
+        )
+        for table in tables_to_diff:
+            current = fetch_aps(args.aps_url, table)
+            result = diff_table(desired_tables[table], current, table=table)
+            label = TABLE_LABELS.get(table, table)
+            print(
+                f"{label}: {len(result['new'])} new | "
+                f"{len(result['changed'])} changed | {result['unchanged']} unchanged"
+            )
+        for warning in warning_list:
+            print(f"WARNING: {warning}")
+        return 0
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+        print(f"ERPNext APS dry-run failed: {exc}", file=sys.stderr)
+        return 1
+
+if __name__ == "__main__":
+    raise SystemExit(main())
