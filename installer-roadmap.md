@@ -82,32 +82,26 @@ Windows parity polish, docs/test finish.
 
 ## Deferred backlog ⏸
 
-### ERPNext → APS data bridge (planned — see `erpnext-aps-data-bridge-plan.md`)
+### ERPNext → APS data bridge ✅ (2026-12-28, phases 1–4)
 
-> **2026-12-28 update:** planning started; the full design record lives in
-> **`erpnext-aps-data-bridge-plan.md`** (mapping, phases, risks, open
-> questions). Provisional decision: **Shape A (pull-sync adapter writing via
-> the APS CRUD REST routes)** for v1, Shape B (PIS-mediated push) as a later
-> evolution — see §3 of the plan for why this revises the earlier lean.
+Implemented as Shape A (pull-sync via the APS CRUD REST API) — see
+`erpnext-aps-data-bridge-plan.md` for the design record, verification log and
+deferred follow-ups (Shape B push trigger, materials sync, shift/holiday
+reconciliation).
 
-Today APS has **no ERPNext connection**: the backend is pure PostgreSQL
-(`adapters/db` only) and its `aps.*` tables are populated from mock seed SQL
-(`pis/postgres/init/zz_aps_mock_data.sql`). Real ERPNext work orders do not
-reach the APS solver.
-
-Candidate shapes (decision pending):
-
-1. **Sync adapter (pull):** a small service/cron calling the ERPNext REST API
-   (`/api/resource/Work Order`, `/api/resource/BOM`, ...) and upserting into
-   the `aps` schema. APS stays a pure solver over Postgres.
-2. **PIS-mediated (push):** ERPNext/MES pushes Work Order events into PIS
-   `POST /api/v1/events` (same channel as edge events); a translator writes
-   them into `aps.*`. Keeps "everything enters through PIS" as the single
-   ingestion rule — better architectural fit, more moving parts.
-
-Constraints to respect either way: no SQL outside `store/` in PIS code,
-APS keeps its DB-only boundary, frozen snapshots are never rewritten,
-UTC timestamps in queries use `Z`/`%2B`.
+- `aps/tools/erpnext_aps_sync.py`: read-only pull from ERPNext
+  (`/api/resource/...`), pure mapping, diff and upsert through
+  `/api/v1/{table}` (resources → items → work_orders → operations →
+  dependencies). `--dry-run` (default) writes nothing; `--apply` writes and
+  advances the cursor in `.aps_sync_state.json` (full runs only). Never
+  deletes or touches `pis.*` / solver tables.
+- Live-verified against `comp_demo`: 15 resources, 64 items, 19 work orders,
+  38 operations, 19 dependencies synced; re-runs are no-ops.
+- `./install.sh --with-aps-sync` runs the full-dataset dry-run as a read-only
+  preflight (also with `--verify-only`); scheduling stays manual and
+  documented in README.
+- Tests: pure-logic sync tests in `tests/test_erpnext_aps_sync.py` plus
+  installer helper tests in `tests/test_install_config.py`.
 
 ### Automatic free-port selection
 
