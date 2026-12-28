@@ -11,11 +11,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from intelligence.spc import (  # noqa: E402
     SPC_CONTROL_LIMIT_HIGH,
     SPC_CONTROL_LIMIT_LOW,
+    SPC_FLAG_CODES,
+    SPC_FOUR_OF_FIVE_HIGH,
+    SPC_FOUR_OF_FIVE_LOW,
     SPC_RUN_ABOVE_MEAN,
     SPC_RUN_BELOW_MEAN,
     SPC_THRESHOLD_BREACH,
     SPC_TREND_DOWN,
     SPC_TREND_UP,
+    SPC_TWO_OF_THREE_HIGH,
+    SPC_TWO_OF_THREE_LOW,
     check_series,
     control_limits,
     extract_series,
@@ -189,6 +194,58 @@ class TestCheckSeries:
                              run_length=None, trend_length=None)
         assert codes(flags) == [SPC_CONTROL_LIMIT_LOW]
         assert flags[0]["event_id"] == "P6"
+
+    def test_two_of_three_high(self):
+        flags = check_series(points([0] * 9 + [10, 10]), metric="oee_pct",
+                             run_length=None, trend_length=None)
+        zone_flags = [f for f in flags if f["code"] == SPC_TWO_OF_THREE_HIGH]
+        assert [f["event_id"] for f in zone_flags] == ["P10"]
+        assert "2 of 3" in zone_flags[0]["message"]
+
+    def test_two_of_three_low(self):
+        flags = check_series(points([0] * 9 + [-10, -10]), metric="oee_pct",
+                             run_length=None, trend_length=None)
+        zone_flags = [f for f in flags if f["code"] == SPC_TWO_OF_THREE_LOW]
+        assert [f["event_id"] for f in zone_flags] == ["P10"]
+
+    def test_four_of_five_high(self):
+        flags = check_series(points([0] * 5 + [10] * 4), metric="oee_pct",
+                             run_length=None, trend_length=None)
+        zone_flags = [f for f in flags if f["code"] == SPC_FOUR_OF_FIVE_HIGH]
+        assert [f["event_id"] for f in zone_flags] == ["P8"]
+        assert "4 of 5" in zone_flags[0]["message"]
+
+    def test_four_of_five_low(self):
+        flags = check_series(points([0] * 5 + [-10] * 4), metric="oee_pct",
+                             run_length=None, trend_length=None)
+        zone_flags = [f for f in flags if f["code"] == SPC_FOUR_OF_FIVE_LOW]
+        assert [f["event_id"] for f in zone_flags] == ["P8"]
+
+    def test_zone_rules_do_not_combine_opposite_sides(self):
+        two_of_three = check_series(points([0] * 9 + [10, -10]), metric="oee_pct",
+                                    run_length=None, trend_length=None)
+        four_of_five = check_series(
+            points([0] * 8 + [10, -10, 10, -10, 0]),
+            metric="oee_pct",
+            run_length=None,
+            trend_length=None,
+        )
+        zone_codes = {
+            SPC_TWO_OF_THREE_HIGH, SPC_TWO_OF_THREE_LOW,
+            SPC_FOUR_OF_FIVE_HIGH, SPC_FOUR_OF_FIVE_LOW,
+        }
+        assert not any(flag["code"] in zone_codes for flag in two_of_three)
+        assert not any(flag["code"] in zone_codes for flag in four_of_five)
+
+    def test_zone_rules_need_at_least_two_points(self):
+        flags = check_series(points([100]), metric="oee_pct")
+        assert flags == []
+
+    def test_new_rules_are_listed_in_flag_codes(self):
+        assert {
+            SPC_TWO_OF_THREE_HIGH, SPC_TWO_OF_THREE_LOW,
+            SPC_FOUR_OF_FIVE_HIGH, SPC_FOUR_OF_FIVE_LOW,
+        } <= set(SPC_FLAG_CODES)
 
     def test_rolling_baseline_uses_prior_points_only(self):
         series = points([10] * 10 + [100])

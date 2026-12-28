@@ -21,10 +21,15 @@ Rules (flags use the same 6-key shape as consistency flags):
   points strictly on one side of the center line.
 - ``SPC_TREND_UP`` / ``SPC_TREND_DOWN``  ``trend_length`` consecutive strictly
   monotonic points.
+- ``SPC_TWO_OF_THREE_HIGH/LOW``  at least 2 of the trailing 3 points beyond
+  ±2 sigma on the same side of the center line.
+- ``SPC_FOUR_OF_FIVE_HIGH/LOW``  at least 4 of the trailing 5 points beyond
+  ±1 sigma on the same side of the center line.
 
-Run/trend rules emit once, at the point that completes the run. The center
-line for run rules is the overall series mean; control limits are overall by
-default, or trailing-prior-window when ``baseline_window`` is set.
+Run/trend and zone rules emit at the point that completes the matching
+pattern. The center line for run and zone rules is the overall series mean;
+control limits are overall by default, or trailing-prior-window when
+``baseline_window`` is set.
 """
 
 from __future__ import annotations
@@ -42,6 +47,10 @@ SPC_RUN_ABOVE_MEAN = "SPC_RUN_ABOVE_MEAN"
 SPC_RUN_BELOW_MEAN = "SPC_RUN_BELOW_MEAN"
 SPC_TREND_UP = "SPC_TREND_UP"
 SPC_TREND_DOWN = "SPC_TREND_DOWN"
+SPC_TWO_OF_THREE_HIGH = "SPC_TWO_OF_THREE_HIGH"
+SPC_TWO_OF_THREE_LOW = "SPC_TWO_OF_THREE_LOW"
+SPC_FOUR_OF_FIVE_HIGH = "SPC_FOUR_OF_FIVE_HIGH"
+SPC_FOUR_OF_FIVE_LOW = "SPC_FOUR_OF_FIVE_LOW"
 
 SPC_FLAG_CODES = (
     SPC_THRESHOLD_BREACH,
@@ -51,6 +60,10 @@ SPC_FLAG_CODES = (
     SPC_RUN_BELOW_MEAN,
     SPC_TREND_UP,
     SPC_TREND_DOWN,
+    SPC_TWO_OF_THREE_HIGH,
+    SPC_TWO_OF_THREE_LOW,
+    SPC_FOUR_OF_FIVE_HIGH,
+    SPC_FOUR_OF_FIVE_LOW,
 )
 
 DEFAULT_K = 3.0
@@ -111,6 +124,30 @@ def _flag(code: str, message: str, point: dict) -> dict:
         "scope_id": point.get("scope_id"),
         "message": message,
     }
+
+
+def _zone_rule_matches(
+    values: Sequence[float],
+    *,
+    center: float,
+    sigma: float,
+    window_size: int,
+    required: int,
+    sigma_threshold: float,
+) -> list[tuple[int, str]]:
+    """Return trailing-window endpoints matching a same-side zone rule."""
+    matches: list[tuple[int, str]] = []
+    high_limit = center + sigma_threshold * sigma
+    low_limit = center - sigma_threshold * sigma
+    for end in range(window_size - 1, len(values)):
+        window = values[end - window_size + 1:end + 1]
+        high_count = sum(value > high_limit for value in window)
+        low_count = sum(value < low_limit for value in window)
+        if high_count >= required:
+            matches.append((end, "high"))
+        if low_count >= required:
+            matches.append((end, "low"))
+    return matches
 
 
 def extract_series(events: Iterable[dict], metric: str) -> list[dict]:
@@ -259,6 +296,27 @@ def check_series(
                 add(index, SPC_CONTROL_LIMIT_LOW,
                     f"{metric}={_fmt(value)} below lower control limit "
                     f"{_fmt(limits['lcl'])} (center {_fmt(limits['mean'])}, k={_fmt(k)})")
+
+    if series_limits is not None:
+        zone_rules = (
+            (3, 2, 2.0, SPC_TWO_OF_THREE_HIGH, SPC_TWO_OF_THREE_LOW),
+            (5, 4, 1.0, SPC_FOUR_OF_FIVE_HIGH, SPC_FOUR_OF_FIVE_LOW),
+        )
+        for window_size, required, sigma_threshold, high_code, low_code in zone_rules:
+            for index, side in _zone_rule_matches(
+                values,
+                center=series_limits["mean"],
+                sigma=series_limits["sigma"],
+                window_size=window_size,
+                required=required,
+                sigma_threshold=sigma_threshold,
+            ):
+                code = high_code if side == "high" else low_code
+                sign = "+" if side == "high" else "-"
+                add(index, code,
+                    f"{metric}: {required} of {window_size} trailing points beyond "
+                    f"{sign}{_fmt(sigma_threshold)} sigma from center line "
+                    f"{_fmt(series_limits['mean'])}")
 
     if run_length is not None and center is not None:
         above = below = 0

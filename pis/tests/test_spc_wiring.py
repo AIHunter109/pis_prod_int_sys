@@ -11,7 +11,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from intelligence.snapshots import service as snapshot_service  # noqa: E402
-from intelligence.spc import SPC_TREND_UP, evaluate_events  # noqa: E402
+from intelligence.spc import (  # noqa: E402
+    SPC_TREND_UP,
+    SPC_TWO_OF_THREE_HIGH,
+    evaluate_events,
+)
 from intelligence.summaries import service as summary_service  # noqa: E402
 
 UTC = timezone.utc
@@ -38,6 +42,13 @@ def rising_series(resource_id="LINE-1", *, prefix="EV", count=6):
     return [
         oee_event(60 + 5 * i, ts(i), event_id=f"{prefix}-{i}", resource_id=resource_id)
         for i in range(count)
+    ]
+
+
+def zone_trigger_series():
+    return [
+        oee_event(value, ts(i), event_id=f"ZONE-{i}")
+        for i, value in enumerate([0] * 9 + [10, 10])
     ]
 
 
@@ -141,6 +152,13 @@ def test_summary_surfaces_spc_flags_and_series(monkeypatch):
     assert summary["spc_series"][0]["n"] == 6
 
 
+def test_summary_surfaces_zone_rule_flags_with_default_policy(monkeypatch):
+    wire(monkeypatch, events=zone_trigger_series())
+    summary = summary_service.build_summary(None, "RESOURCE", "LINE-1")
+    assert SPC_TWO_OF_THREE_HIGH in [flag["code"] for flag in summary["spc_flags"]]
+    assert summary["spc_flag_count"] == len(summary["spc_flags"])
+
+
 def test_clean_summary_has_no_spc_flags(monkeypatch):
     events = [
         oee_event(v, ts(i), event_id=f"EV-{i}")
@@ -160,6 +178,15 @@ def test_snapshot_stores_spc_block_in_summary_data(monkeypatch):
     assert data["spc_flag_count"] == 1
     assert data["spc_flags"][0]["code"] == SPC_TREND_UP
     assert data["spc_series"][0]["resource_id"] == "LINE-1"
+
+
+def test_snapshot_stores_zone_rule_flags_with_default_policy(monkeypatch):
+    stored = {}
+    wire(monkeypatch, events=zone_trigger_series(), stored=stored)
+    snapshot = snapshot_service.freeze_snapshot(None, "RESOURCE", "LINE-1", ts(0), ts(60))
+    data = json.loads(stored[snapshot["snapshot_key"]]["summary_data"])
+    assert SPC_TWO_OF_THREE_HIGH in [flag["code"] for flag in data["spc_flags"]]
+    assert data["spc_flag_count"] == len(data["spc_flags"])
 
 
 def test_snapshot_spc_ignores_events_after_window_end(monkeypatch):
