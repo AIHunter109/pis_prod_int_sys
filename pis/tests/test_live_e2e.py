@@ -18,11 +18,12 @@ def test_e2e_scripts_parse():
         "webhook_lifecycle.py",
         "replay_simulator.py",
         "shift_close.py",
+        "edge_adapter.py",
     ):
         assert (SCRIPTS / name).is_file(), name
     if shutil.which("bash"):
         subprocess.run(["bash", "-n", str(SCRIPTS / "e2e_smoke.sh")], check=True)
-    for name in ("webhook_lifecycle.py", "replay_simulator.py", "shift_close.py"):
+    for name in ("webhook_lifecycle.py", "replay_simulator.py", "shift_close.py", "edge_adapter.py"):
         path = SCRIPTS / name
         compile(path.read_text(encoding="utf-8"), str(path), "exec")
 

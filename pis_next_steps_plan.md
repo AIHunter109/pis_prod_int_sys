@@ -93,12 +93,14 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 * **Webhook & Log Monitoring**
   * Periodically inspect `pis.erpnext_webhooks` for stuck `PENDING` or `FAILED` rows and validate retry behavior.
   * Retain structured JSON request logs for tracing `event_id` flows across outages and delayed replays.
-* **Future PLC / Edge Simulator Onboarding**
-  * Onboard new R&D rigs or edge simulators strictly through `POST /api/v1/events` using deterministic `event_id` keys and timezone-aware `occurred_at` timestamps—no direct writes to PostgreSQL tables.
+* ✅ **Edge / PLC Adapter Readiness** (2026-12-28)
+  * Reference adapter: `pis/scripts/edge_adapter.py` — validates JSON/JSONL records, normalizes timestamps to explicit UTC, derives deterministic content-hash `event_id`s, batches up to 1000 events, and posts only to `POST /api/v1/events` (optional bearer auth; never direct DB writes).
+  * Contract tests cover deterministic IDs, UTC enforcement, batch bounds, request shape, and JSON/JSONL loading; see `pis/README.md` "Edge / PLC adapter onboarding".
 
 ### Acceptance Criteria
 * ✅ A documented backup/restore test succeeds cleanly on a disposable instance (2026-12-23).
 * All current and future data producers use the same HTTP contract and timestamp rules.
+* ✅ A reference edge/PLC adapter and contract tests demonstrate HTTP-only ingestion with deterministic IDs and UTC timestamps.
 
 ---
 
@@ -109,4 +111,4 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 3. ✅ **SPC / Control-Limit Rules** + summary/snapshot integration
 4. ✅ **Frappe Flow Agent Hardening & Multi-Shift Reporter Checks**
 5. ✅ **Backup/Restore Drill** (2026-12-23)
-6. **Future — Edge/PLC Adapter Readiness**
+6. ✅ **Edge/PLC Adapter Readiness** (2026-12-28)

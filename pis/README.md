@@ -257,6 +257,33 @@ as a `PIS Snapshot` document, keyed by `event_id` — repeated deliveries
 it, and malformed deliveries are rejected. Any 2xx counts as `SENT`; anything
 else is `FAILED` and retried.
 
+## Edge / PLC adapter onboarding
+
+New R&D rigs and edge/PLC simulators must ingest through the HTTP API only —
+never write to PostgreSQL tables directly. The reference adapter is
+`pis/scripts/edge_adapter.py` (standard library only):
+
+- Posts batches of at most 1000 events to `POST /api/v1/events`.
+- Requires timezone-aware timestamps and normalizes them to UTC; naive
+  timestamps are rejected.
+- Keeps `occurred_at` explicit (never arrival time).
+- Derives a deterministic `event_id` from canonical event content when omitted;
+  re-running the same file is idempotent. An explicit `event_id` is preserved.
+- Sends `Authorization: Bearer $PIS_API_TOKEN` when configured.
+
+Sample JSONL record (`window_start`/`window_end` optional; `source_system`
+defaults to `MES`):
+
+    {"event_type":"JOB_STARTED","resource_id":"EDGE-LINE-1","work_order_id":"WO-EDGE-1","operation_id":"OP-EDGE-10","occurred_at":"2026-12-30T14:30:00+08:00","window_start":"2026-12-30T06:00:00Z","window_end":"2026-12-30T14:00:00Z","payload":{}}
+
+Dry-run, then send (use an isolated test date/resource on shared databases):
+
+    .venv/bin/python scripts/edge_adapter.py \
+      --input /tmp/edge_events.jsonl --url http://localhost:8001 --dry-run
+
+    PIS_API_TOKEN=... .venv/bin/python scripts/edge_adapter.py \
+      --input /tmp/edge_events.jsonl --url http://localhost:8001
+
 ## Tests
 
 ```bash

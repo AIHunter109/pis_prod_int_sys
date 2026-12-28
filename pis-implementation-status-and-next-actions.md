@@ -96,6 +96,10 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 - Fixed key-scope summaries to apply an explicitly supplied time window to APS baseline selection.
 - Live verification: windowed `LINE-1` returns 4 rows / planned quantity 400; the same resource query without a window returns 12 rows / planned quantity 1200.
 
+### Edge/PLC adapter readiness (2026-12-28)
+- Added `pis/scripts/edge_adapter.py`, a standard-library reference adapter that validates JSON/JSONL edge records, normalizes timestamps to explicit UTC, derives deterministic content-hash `event_id` values when absent, chunks batches to 1000, and posts only to `POST /api/v1/events` with optional bearer auth.
+- Contract tests in `pis/tests/test_edge_adapter.py` cover deterministic IDs, UTC enforcement, batch bounds, request shape, and JSON/JSONL loading; the adapter never writes to PostgreSQL directly.
+
 ### Step 5C backup/restore drill (2026-12-23)
 - Took a `pg_dump -Fc` logical backup of the live `pis-postgres` database and restored it with `pg_restore --no-owner --no-privileges --exit-on-error` into a disposable `apache/age:release_PG15_1.6.0` container started with `--network none`.
 - Verified all 19 `aps`/`factory`/`pis` tables, row counts (e.g. `production_events=44`, `intelligence_snapshots=10`, `erpnext_webhooks=8`, `schedule_baselines=12`, `shift_calendar=3`, `work_orders=6`) and MD5 content hashes matched the source database.
@@ -113,7 +117,7 @@ git -C mes log --oneline -1               # confirm 032e627
 # Create a repository-local PIS test venv if needed:
 python3 -m venv pis/.venv
 pis/.venv/bin/pip install -r pis/requirements.txt -r pis/requirements-dev.txt
-cd pis && .venv/bin/python -m pytest tests/ -q   # expect 147 passed, 4 skipped
+cd pis && .venv/bin/python -m pytest tests/ -q   # expect 156 passed, 4 skipped
 
 # Bring the stack up (backend :8001, postgres :5432):
 docker compose -f pis/compose.yaml up -d --build

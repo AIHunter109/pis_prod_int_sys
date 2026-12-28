@@ -168,6 +168,7 @@ pis_prod_int_sys/
 - Data-consistency rules: advisory flags (`pis/intelligence/consistency.py`) for impossible quantities, out-of-range MES OEE, out-of-window timestamps, execution events without an APS baseline, and unknown/inactive shifts; surfaced in live summaries and new snapshot `summary_data`. Frozen rows are never backfilled, and MES remains the sole owner of the OEE formula.
 - SPC/control-limit rules: advisory threshold/control-limit, run, and trend flags are surfaced in live summaries and new snapshot `summary_data`; `spc_series` carries sample size and the center/control limits used. MES remains the sole owner of the OEE formula.
 - Operational verification: the backup/restore drill matched schema, counts, and hashes; the `comp_demo` webhook delivered pending row #40 and the production-analyst rundown demonstrated live/provisional and frozen/confirmed disclosure.
+- Edge/PLC onboarding: `pis/scripts/edge_adapter.py` provides the HTTP-only reference producer (JSON/JSONL -> `POST /api/v1/events`) with UTC timestamp normalization, deterministic content-hash `event_id`s, and 1000-event batching; contract tests cover the onboarding rules.
 
 ### Intentional deviations from the original sketch
 
