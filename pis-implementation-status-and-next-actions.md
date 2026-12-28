@@ -85,13 +85,16 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 10. ~~Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.~~ → Architecture doc reconciled with actual `aps/` + `mes/` + `pis/` layout, MES-owns-OEE decision, phased status and intentional deviations.
 11. ~~API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.~~ → Optional `PIS_API_TOKEN` Bearer auth on `/api/v1/*` (health exempt), client updates (MES reporter and scripts; Flow tools already supported), JSON structured logging + request logs, PostgreSQL backup/restore notes in `pis/README.md`. Dev-stack auth smoke check verified: health `200`, missing token `401`, valid Bearer token `200`; live `comp_demo` was not restarted.
 
-**Status:** Workstreams A–E and the first Phase 3 consistency/SPC slice are complete. PIS tests pass (`143 passed, 4 skipped`; opt-in live E2E remains gated by `PIS_E2E=1`). The non-`comp_demo` `pisbridge` bench accepted a finalized snapshot; re-freeze was idempotent with one ERPNext row.
+**Status:** Workstreams A–E and the first Phase 3 consistency/SPC slice are complete. PIS tests pass (`147 passed, 4 skipped`; opt-in live E2E remains gated by `PIS_E2E=1`). The non-`comp_demo` `pisbridge` bench accepted a finalized snapshot; re-freeze was idempotent with one ERPNext row, and `comp_demo` accepted the pending `SHIFT:A` snapshot through the configured webhook.
 
-### Step 4 hardening and live verification (2026-12-23)
+### Step 4 hardening and live verification (updated 2026-12-28)
 - Added Flow guidance to report non-empty `consistency_flags` and `spc_flags` as advisory findings, using matching `spc_series` limits when explaining SPC.
-- Confirmed the four PIS Flow Tools and `production-rundown` Flow Skill are registered on `pisbridge`. The production-analyst Flow Agent remains unsynced until a Flow Model is configured.
-- The first webhook attempts correctly exposed that `pis_bridge` was not installed. After making Flow Agent sync optional without a model and installing the app, delivery succeeded (`SENT`, attempt 4); re-freeze returned the idempotent skip and the ERPNext snapshot count stayed at 1.
-- PIS webhook row `#40` for `SHIFT:A:2026-12-21` remains `PENDING` by choice. With `ERPNEXT_WEBHOOK_URL` empty, it stays queued. Since the row is stale, `check_webhooks.py` exits 1; documenting the intentional queue state does not change that result. Deliver it after configuring a target, or resolve it through the webhook lifecycle.
+- Confirmed the four PIS Flow Tools and `production-rundown` Flow Skill are registered on `pisbridge`. The production-analyst rundown on `comp_demo` demonstrated live/provisional and frozen/confirmed disclosure; Step 1B Flow Agent verification is complete.
+- The `comp_demo` webhook is configured through the `frontend` site. PIS webhook row `#40` for `SHIFT:A:2026-12-21` was delivered (`SENT`, attempt 1), one matching ERPNext `PIS Snapshot` row exists, and `check_webhooks.py --json` reports healthy with exit code 0.
+
+### Windowed key-scope baseline verification (2026-12-28)
+- Fixed key-scope summaries to apply an explicitly supplied time window to APS baseline selection.
+- Live verification: windowed `LINE-1` returns 4 rows / planned quantity 400; the same resource query without a window returns 12 rows / planned quantity 1200.
 
 ### Step 5C backup/restore drill (2026-12-23)
 - Took a `pg_dump -Fc` logical backup of the live `pis-postgres` database and restored it with `pg_restore --no-owner --no-privileges --exit-on-error` into a disposable `apache/age:release_PG15_1.6.0` container started with `--network none`.
@@ -105,12 +108,12 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 ```bash
 cd ~/Programming/SHRDC_Internship/pis_prod_int_sys
 git log --oneline -6                      # confirm recent PIS commits
-git -C mes log --oneline -1               # confirm a76db06
+git -C mes log --oneline -1               # confirm 032e627
 
 # Create a repository-local PIS test venv if needed:
 python3 -m venv pis/.venv
 pis/.venv/bin/pip install -r pis/requirements.txt -r pis/requirements-dev.txt
-cd pis && .venv/bin/python -m pytest tests/ -q   # expect 143 passed, 4 skipped
+cd pis && .venv/bin/python -m pytest tests/ -q   # expect 147 passed, 4 skipped
 
 # Bring the stack up (backend :8001, postgres :5432):
 docker compose -f pis/compose.yaml up -d --build
@@ -122,7 +125,7 @@ Key facts to remember:
 - Credentials fallback: `postgresUser` / `postgresPass` / `postgresDB` (also in `aps/.env`).
 - PIS port mapping: host **8001** → container 8000. `ERPNEXT_WEBHOOK_URL` empty = emission disabled (deliveries queue PENDING).
 - URL query gotcha: `+` means space — send offsets as `Z` or `%2B`.
-- Never touch the live `comp_demo` stack (ERPNext + mes_oee on port 8000).
+- Be deliberate with the live `comp_demo` stack (ERPNext + mes_oee on port 8000): modify only what is agreed and avoid unnecessary restarts.
 - MES `get_oee` returns fractions; PIS `mes_oee_pct` is percent (reporter converts ×100).
 
 ---

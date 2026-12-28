@@ -4,9 +4,9 @@
 
 **Primary Goal:** Support fast, unpredictable R&D iteration and future smart-factory growth while delivering *"everything is a prompt away"* rundowns in Frappe Flow and keeping ERPNext clean as the business system of record.
 
-**Status (2026-12-22):** Phases 1–2 complete; Phase 3 PIS side complete
-(webhooks, frozen snapshots, replay simulators, shift-close automation).
-SPC/consistency rules remain future work. Workstreams A–E are complete.
+**Status (2026-12-28):** Phases 1–2 and Workstreams A–E are complete; the
+first Phase 3 consistency/SPC slice, backup/restore drill, webhook delivery to
+the disposable bench and `comp_demo`, and Flow Agent verification are complete.
 
 ---
 
@@ -166,7 +166,8 @@ pis_prod_int_sys/
 - Replay/disconnect simulator, webhook lifecycle test, safe HTTP smoke test, calendar-driven shift-close automation; opt-in `PIS_E2E=1` live checks.
 - Optional `PIS_API_TOKEN` Bearer auth (health exempt), structured JSON request logging, and documented PostgreSQL backup/restore.
 - Data-consistency rules: advisory flags (`pis/intelligence/consistency.py`) for impossible quantities, out-of-range MES OEE, out-of-window timestamps, execution events without an APS baseline, and unknown/inactive shifts; surfaced in live summaries and new snapshot `summary_data`. Frozen rows are never backfilled, and MES remains the sole owner of the OEE formula.
-- SPC/control-limit rules: not started (future work).
+- SPC/control-limit rules: advisory threshold/control-limit, run, and trend flags are surfaced in live summaries and new snapshot `summary_data`; `spc_series` carries sample size and the center/control limits used. MES remains the sole owner of the OEE formula.
+- Operational verification: the backup/restore drill matched schema, counts, and hashes; the `comp_demo` webhook delivered pending row #40 and the production-analyst rundown demonstrated live/provisional and frozen/confirmed disclosure.
 
 ### Intentional deviations from the original sketch
 

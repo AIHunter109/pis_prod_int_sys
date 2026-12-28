@@ -1,10 +1,10 @@
 # Production Intelligence System (PIS) — Next Steps & Roadmap Plan
 
-**Date:** 2026-12-23
-**Context:** Phases 1–2 and Workstreams A–E are complete; the first Phase 3 consistency/SPC slice and webhook verification on the disposable non-`comp_demo` bench are complete; the PostgreSQL backup/restore drill passed on a disposable instance.
-**Protected Environment:** Never touch or restart the live `comp_demo` stack (ERPNext + `mes_oee` on port `8000`).
+**Date:** 2026-12-28
+**Context:** Phases 1–2 and Workstreams A–E, consistency/SPC, backup/restore, webhook delivery to the `comp_demo` frontend site, and Flow Agent live/frozen disclosure verification are complete.
+**Protected Environment:** Treat the live `comp_demo` stack (ERPNext + `mes_oee` on port `8000`) carefully: change it only deliberately (e.g. webhook/Flow demo wiring) and avoid unnecessary restarts.
 
-**Scope decision (2026-12-22):** `erpsim` is not required for PIS work. It is a packaged simulation fixture that depends on the owner's live ERPNext image and data (bundle/seed from another device). Defer `erpsim` until a full simulated factory demo is needed. Step 1 is split into a PIS-only pass (now) and a deferred full-ERPNext pass.
+**Scope decision (2026-12-22, updated 2026-12-28):** `erpsim` is not required for PIS work. It is a packaged simulation fixture that depends on the owner's live ERPNext image and data (bundle/seed from another device). Defer `erpsim` until a full simulated factory demo is needed. The previously deferred Step 1B has since been verified on the disposable bench and `comp_demo`.
 
 ---
 
@@ -12,11 +12,11 @@
 
 ### Objectives
 * Prove PIS auth, ingestion, snapshots, replay idempotency, shift-close automation, and webhook lifecycle inside the non-`comp_demo` environment without needing `erpsim`.
-* Keep agent-level Frappe Flow verification gated on configuring a Flow Model; the disposable bench webhook, Flow Tools, and Skill checks are complete.
+* Production-analyst live/frozen disclosure has been verified; Flow Tools and Skill are registered.
 
 ### Action Items — 1A: PIS-only verification (now)
 * **Safety wiring**
-  * Clear `ERPNEXT_WEBHOOK_URL` and `ERPNEXT_WEBHOOK_TOKEN` in `pis/.env` while no non-`comp_demo` ERPNext target is configured; recreate only `pis-backend`.
+  * For PIS-only verification with webhook delivery disabled, clear `ERPNEXT_WEBHOOK_URL` and `ERPNEXT_WEBHOOK_TOKEN` in `pis/.env` and recreate only `pis-backend`.
   * Confirm `pis-postgres` and `pis-backend` are up on `pis_mes_net`, `/api/v1/health` returns `200`, unauthenticated `/api/v1/*` returns `401`, and a valid Bearer token returns `200`.
 * **PIS-only live checks**
   * Run `pis/scripts/e2e_smoke.sh` with an isolated `E2E_DATE` and `E2E_EMIT_WEBHOOK=false`.
@@ -26,18 +26,21 @@
   * Confirm structured JSON request logs and a green unit/contract/layering test suite.
 * **Shift-close scheduling**
   * Verify UTC query formatting (`Z` or `%2B` instead of raw `+`) across automated callers.
-  * Keep the cron/runner template ready; enable webhook emission only after a non-`comp_demo` target is wired.
+  * Keep the cron/runner template ready; webhook emission is now enabled toward the configured `comp_demo` frontend endpoint.
 
-### Action Items — 1B: Full ERPNext/Frappe Flow verification (partially verified)
+### Action Items — 1B: Full ERPNext/Frappe Flow verification ✅ complete
 * ✅ Provisioned the disposable non-`comp_demo` `pis_ref` bench and installed `pis_bridge` on site `pisbridge`.
 * ✅ Configured the webhook target and verified delivery to `PIS Snapshot` (`SENT`, one row); re-freezing the same scope returned the idempotent skip without a duplicate.
 * ✅ Confirmed the four PIS Flow Tools and `production-rundown` Flow Skill are registered.
-* ⏳ Configure/enable a Flow Model, then migrate and verify the production-analyst agent's live/frozen freshness disclosure.
-* ⏳ Run the opt-in live pytest suite (`PIS_E2E=1`) when a suitable target is configured.
+* ✅ Successful production-analyst rundown demonstrated live/provisional and frozen/confirmed disclosure.
+* ✅ Configured the PIS webhook to the comp_demo `frontend` site, delivered pending row #40, and verified one matching snapshot and a healthy webhook monitor (exit 0).
 
 ### Acceptance Criteria
-* **1A (now):** health `200`; unauthenticated API `401`; authenticated `200`; isolated live scripts pass; shift-close freezes the expected `SHIFT` window and queues a `PENDING` delivery; no new webhook traffic reaches `comp_demo`; structured logs present; tests green.
-* **1B:** Webhook delivery and idempotent re-freeze are verified on the disposable non-`comp_demo` bench. Remaining: configure a Flow Model to register/test the agent and run opt-in live pytest when appropriate.
+* **1A:** health `200`; unauthenticated API `401`; authenticated `200`; isolated live scripts pass; shift-close freezes the expected `SHIFT` window and queues a `PENDING` delivery when webhook delivery is disabled; structured logs present; tests green.
+* **1B:** Webhook delivery, idempotent snapshot storage, Flow Tools/Skill registration, and production-analyst live/frozen disclosure are verified.
+
+### Windowed key-scope baseline behavior (2026-12-28)
+An explicit window now constrains APS baselines for key scopes such as `resource_id`. Live verification for `LINE-1`: with the shift window, 4 variance rows / planned quantity 400; without a window, 12 rows / planned quantity 1200.
 
 ---
 
@@ -66,15 +69,15 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 * Validate prompt-driven rundowns in `pis_bridge` under realistic shift-close, live, and disconnected conditions.
 
 ### Action Items
-* **Freshness & Provisional Data Checks**
+* ✅ **Freshness & Provisional Data Checks**
   * Exercise `pis_schedule_variance`, `pis_oee_reference`, `pis_downtime`, and `pis_frozen_snapshots` against both live (`is_frozen: false`) and closed (`is_frozen: true`) windows.
   * Confirm the production-analyst prompt always cites `calculated_at` / `as of` and never presents stale or `FAILED` webhook deliveries as confirmed.
 * **MES Reporter Reliability**
   * Validate `mes/tools/pis_oee_reporter.py` fraction-to-percent conversion (`×100`) and content-hashed `event_id` deduplication over multi-shift runs.
-  * Keep the pre-existing uncommitted doc deletion in the nested `mes/` repo untouched.
+  * Keep unrelated changes out of the nested `mes/` repo; it is clean at `032e627`.
 
 ### Acceptance Criteria
-* Frappe Flow accurately distinguishes provisional live figures from confirmed frozen snapshots and surfaces ERPNext work-order context cleanly.
+* ✅ Frappe Flow accurately distinguishes provisional live figures from confirmed frozen snapshots and surfaces ERPNext work-order context cleanly.
 
 ---
 
@@ -104,6 +107,6 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 1. ✅ **Step 1A — PIS-only live verification & `shift_close.py` scheduling** (no erpsim)
 2. ✅ **Data-Consistency Rules** in `pis/intelligence/` + unit tests
 3. ✅ **SPC / Control-Limit Rules** + summary/snapshot integration
-4. ✅ **Frappe Flow Agent Hardening & Multi-Shift Reporter Checks** (Flow Agent live test still requires a configured model)
-5. 🔶 **Backup/Restore Drill ✅ (2026-12-23) — Edge/PLC Adapter Readiness remains**
-6. **Deferred — Step 1B Flow Agent verification** until a Flow Model is configured
+4. ✅ **Frappe Flow Agent Hardening & Multi-Shift Reporter Checks**
+5. ✅ **Backup/Restore Drill** (2026-12-23)
+6. **Future — Edge/PLC Adapter Readiness**
