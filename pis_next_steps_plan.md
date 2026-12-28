@@ -93,14 +93,18 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 * **Webhook & Log Monitoring**
   * Periodically inspect `pis.erpnext_webhooks` for stuck `PENDING` or `FAILED` rows and validate retry behavior.
   * Retain structured JSON request logs for tracing `event_id` flows across outages and delayed replays.
-* ✅ **Edge / PLC Adapter Readiness** (2026-12-28)
+* **Edge / PLC Adapter** — implemented and contract-tested (2026-12-28); live ingestion deferred
   * Reference adapter: `pis/scripts/edge_adapter.py` — validates JSON/JSONL records, normalizes timestamps to explicit UTC, derives deterministic content-hash `event_id`s, batches up to 1000 events, and posts only to `POST /api/v1/events` (optional bearer auth; never direct DB writes).
-  * Contract tests cover deterministic IDs, UTC enforcement, batch bounds, request shape, and JSON/JSONL loading; see `pis/README.md` "Edge / PLC adapter onboarding".
+  * Contract tests and dry-run checks cover deterministic IDs, UTC enforcement, batch bounds, request shape, and JSON/JSONL loading; no real `POST /api/v1/events` has been performed. See `pis/README.md` "Edge / PLC adapter onboarding".
 
 ### Acceptance Criteria
 * ✅ A documented backup/restore test succeeds cleanly on a disposable instance (2026-12-23).
 * All current and future data producers use the same HTTP contract and timestamp rules.
-* ✅ A reference edge/PLC adapter and contract tests demonstrate HTTP-only ingestion with deterministic IDs and UTC timestamps.
+* ✅ A reference edge/PLC adapter, contract tests, and dry-run demonstrate the HTTP-only contract with deterministic IDs and UTC timestamps. A real ingestion request remains deferred.
+
+### Deferred, non-blocking follow-ups
+* Run the opt-in live PIS E2E suite (`PIS_E2E=1`); it has not yet been run.
+* Richer SPC rules, duplicate demo fixture cleanup, and full `erpsim` factory simulation are future work, not blockers.
 
 ---
 
@@ -111,4 +115,4 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 3. ✅ **SPC / Control-Limit Rules** + summary/snapshot integration
 4. ✅ **Frappe Flow Agent Hardening & Multi-Shift Reporter Checks**
 5. ✅ **Backup/Restore Drill** (2026-12-23)
-6. ✅ **Edge/PLC Adapter Readiness** (2026-12-28)
+6. **Future — live edge/PLC ingestion, richer SPC rules, fixture cleanup, and full `erpsim` simulation** (non-blocking)

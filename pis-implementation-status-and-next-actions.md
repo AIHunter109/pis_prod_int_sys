@@ -85,7 +85,7 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 10. ~~Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.~~ → Architecture doc reconciled with actual `aps/` + `mes/` + `pis/` layout, MES-owns-OEE decision, phased status and intentional deviations.
 11. ~~API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.~~ → Optional `PIS_API_TOKEN` Bearer auth on `/api/v1/*` (health exempt), client updates (MES reporter and scripts; Flow tools already supported), JSON structured logging + request logs, PostgreSQL backup/restore notes in `pis/README.md`. Dev-stack auth smoke check verified: health `200`, missing token `401`, valid Bearer token `200`; live `comp_demo` was not restarted.
 
-**Status:** Workstreams A–E and the first Phase 3 consistency/SPC slice are complete. PIS tests pass (`147 passed, 4 skipped`; opt-in live E2E remains gated by `PIS_E2E=1`). The non-`comp_demo` `pisbridge` bench accepted a finalized snapshot; re-freeze was idempotent with one ERPNext row, and `comp_demo` accepted the pending `SHIFT:A` snapshot through the configured webhook.
+**Status:** Workstreams A–E and the first Phase 3 consistency/SPC slice are complete. PIS tests pass (`156 passed, 4 skipped`); the opt-in live E2E suite (`PIS_E2E=1`) has not been run. The non-`comp_demo` `pisbridge` bench accepted a finalized snapshot; re-freeze was idempotent with one ERPNext row, and `comp_demo` accepted the pending `SHIFT:A` snapshot through the configured webhook.
 
 ### Step 4 hardening and live verification (updated 2026-12-28)
 - Added Flow guidance to report non-empty `consistency_flags` and `spc_flags` as advisory findings, using matching `spc_series` limits when explaining SPC.
@@ -96,9 +96,13 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 - Fixed key-scope summaries to apply an explicitly supplied time window to APS baseline selection.
 - Live verification: windowed `LINE-1` returns 4 rows / planned quantity 400; the same resource query without a window returns 12 rows / planned quantity 1200.
 
-### Edge/PLC adapter readiness (2026-12-28)
+### Edge/PLC adapter contract and dry-run verification (2026-12-28)
 - Added `pis/scripts/edge_adapter.py`, a standard-library reference adapter that validates JSON/JSONL edge records, normalizes timestamps to explicit UTC, derives deterministic content-hash `event_id` values when absent, chunks batches to 1000, and posts only to `POST /api/v1/events` with optional bearer auth.
-- Contract tests in `pis/tests/test_edge_adapter.py` cover deterministic IDs, UTC enforcement, batch bounds, request shape, and JSON/JSONL loading; the adapter never writes to PostgreSQL directly.
+- Contract tests and dry-run checks cover deterministic IDs, UTC enforcement, batch bounds, request shape, and JSON/JSONL loading; the adapter never writes to PostgreSQL directly. No real `POST /api/v1/events` has been performed yet; live ingestion is deferred, not a blocker.
+
+### Deferred, non-blocking follow-ups
+- Run the opt-in live E2E suite with `PIS_E2E=1` when a suitable target is available.
+- Consider richer SPC rules, duplicate demo fixture cleanup, and a full `erpsim` factory simulation when needed; these are not blockers for the verified PIS workflow.
 
 ### Step 5C backup/restore drill (2026-12-23)
 - Took a `pg_dump -Fc` logical backup of the live `pis-postgres` database and restored it with `pg_restore --no-owner --no-privileges --exit-on-error` into a disposable `apache/age:release_PG15_1.6.0` container started with `--network none`.
