@@ -12,3 +12,6 @@ install-windows.log
 __pycache__/
 *.pyc
 .venv/
+
+# APS sync cursor state
+.aps_sync_state.json
