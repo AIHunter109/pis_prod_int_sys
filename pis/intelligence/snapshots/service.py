@@ -5,7 +5,8 @@ window) over an explicit time window:
 
 1. APS plan baselines are (re-)captured idempotently, so the comparison is
    always against a cached plan — even if APS has re-run since.
-2. Variance is computed from the cached baselines + ingested MES events.
+2. Variance is computed from the cached baselines overlapping the snapshot
+   window (for every scope) + ingested MES events.
 3. The MES-reported OEE (latest ``OEE_REPORTED`` event per resource) is stored
    verbatim as the reference metric ``mes_oee_pct`` — PIS never recomputes it.
 4. The row is written with ``is_finalized = TRUE`` under a deterministic

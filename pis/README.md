@@ -56,6 +56,12 @@ APS + PIS schema.
 These GET endpoints are plain JSON — a Frappe Flow `@tool` calls them over
 HTTP. For a number that must not move, freeze a snapshot and read it back.
 
+For `GET /api/v1/summary/schedule-variance` and snapshot freezes, when
+`window_start` and `window_end` are supplied the plan baselines are restricted
+to those whose planned interval overlaps that window for every scope
+(including `RESOURCE`, `WORK_ORDER`, and `OPERATION`). Without a window, key
+scopes cover the full cached plan for that key.
+
 > **URL encoding:** in query strings, `+` means space. Send offsets as `Z`
 > (`window_start=2026-12-17T06:00:00Z`) or encode them (`%2B00:00`).
 

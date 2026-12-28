@@ -25,10 +25,11 @@ def build_summary(
 ) -> dict:
     """Schedule-vs-actual variance + MES OEE reference + downtime Pareto for a scope.
 
-    ``window_end`` caps how far "actuals" are counted (default: now). For
-    SHIFT/WINDOW scopes the plan side is the set of baselines overlapping the
-    window; for key scopes (work order / operation / resource) it is every
-    cached plan row for that key.
+    ``window_end`` caps how far "actuals" are counted (default: now). When
+    both ``window_start`` and ``window_end`` are supplied, the plan side is
+    the set of baselines overlapping that window for every scope (including
+    work order / operation / resource). Without a window, key scopes use
+    every cached plan row for that key.
     """
     if scope_type == "SHIFT" and scope_id:
         shifts = calendar_store.list_shifts(db)

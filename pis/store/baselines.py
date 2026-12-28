@@ -71,6 +71,9 @@ def select(
     """Baselines for a scope.
 
     - ``WORK_ORDER`` / ``OPERATION`` / ``RESOURCE``: rows matching that key.
+      When both window bounds are given, also restricted to rows whose planned
+      interval overlaps ``[window_start, window_end]``. Without a window, all
+      cached rows for that key.
     - ``SHIFT`` / ``WINDOW`` (or no scope): rows whose planned interval
       overlaps ``[window_start, window_end]`` — the plan that was live in the
       window. Without a window, all rows.
@@ -80,7 +83,7 @@ def select(
     if scope_type in _SCOPE_COLUMN and scope_id:
         where.append(f"{_SCOPE_COLUMN[scope_type]} = %s")
         params.append(scope_id)
-    elif window_start and window_end:
+    if window_start and window_end:
         where.append("planned_start < %s AND planned_end > %s")
         params.extend([window_end, window_start])
     sql = SELECT_SQL.format(where=" AND ".join(where))
