@@ -3,8 +3,16 @@
 # The primary PostgreSQL database for this repository lives in ../pis and is
 # merged into this project via Compose `include` (requires Docker Compose
 # >= 2.20). `docker compose up -d` therefore starts the database together
-# with the APS services; both read the same POSTGRES_* credentials from this
-# project's .env (see .env.example).
+# with the APS services; both read the same POSTGRES_* credentials from the
+# .env of the directory compose is invoked from (see .env.example).
+#
+# The project name is pinned to `pis` so this stack and the standalone
+# pis/compose.yaml stack always share ONE project, ONE database volume
+# (pis_postgres-data) and the fixed pis_mes_net network - starting the APS
+# stack can never create a second, diverging database. The canonical way to
+# start everything is the root installer: ./install.sh
+
+name: pis
 
 include:
   - ../pis/compose.yaml
@@ -48,7 +56,9 @@ services:
     image: nginx
     container_name: aps-reverse-proxy
     ports:
-      - "80:80"
+      # Host port is configurable (root .env: APS_HTTP_PORT); 80 needs no
+      # root on Linux/macOS but can be changed to e.g. 8080 if occupied.
+      - "${APS_HTTP_PORT:-80}:80"
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:

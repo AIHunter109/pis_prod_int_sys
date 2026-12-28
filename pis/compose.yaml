@@ -35,7 +35,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgresPass}
       POSTGRES_DB: ${POSTGRES_DB:-postgresDB}
     ports:
-      - "5432:5432"
+      # Host port is configurable (root .env: POSTGRES_PORT) so the installer
+      # can detect/avoid conflicts; container-internal port stays 5432.
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - ./postgres/init:/docker-entrypoint-initdb.d
       - postgres-data:/var/lib/postgresql/data
@@ -69,11 +71,18 @@ services:
       - PIS_API_TOKEN=${PIS_API_TOKEN:-}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
     ports:
-      - "8001:8000"
+      # Host port is configurable (root .env: PIS_API_PORT); the container
+      # listens on 8000 and other containers keep using pis-backend:8000.
+      - "${PIS_API_PORT:-8001}:8000"
     depends_on:
       pis-postgres:
         condition: service_healthy
     restart: unless-stopped
+    extra_hosts:
+      # Lets PIS reach ERPNext/MES processes running ON the docker host
+      # (e.g. a host bench via http://host.docker.internal:8000 when the
+      # installer wires --erpnext-bench-path). Harmless otherwise.
+      - "host.docker.internal:host-gateway"
     networks:
       - pis_mes_net
 
