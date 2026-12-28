@@ -147,3 +147,24 @@ def test_new_shift_report_with_new_calculation_is_a_new_event(reporter):
 def test_shift_id_omitted_when_not_given(reporter):
     event = reporter.build_events(oee_payload(), "2026-12-17", "2026-12-17")[0]
     assert "shift_id" not in event
+
+
+def test_main_cli_runs_without_workstation_flag(reporter, monkeypatch, capsys):
+    # Regression: omitting --workstation left args.workstation as None and
+    # main() crashed with AttributeError before ever pulling OEE.
+    monkeypatch.setenv("MES_BASE_URL", "http://mes.invalid:8000")
+    monkeypatch.setenv("PIS_BASE_URL", "http://pis.invalid:8001")
+    monkeypatch.delenv("PIS_SHIFT_ID", raising=False)
+    captured = {}
+
+    def fake_pull(base_url, *, from_date, to_date, days, workstations):
+        captured["workstations"] = workstations
+        captured["days"] = days
+        return oee_payload()
+
+    monkeypatch.setattr(reporter, "pull_oee", fake_pull)
+    rc = reporter.main(["--days", "1", "--dry-run"])
+    assert rc == 0
+    assert captured["workstations"] is None
+    assert captured["days"] == 1
+    assert "LINE-1" in capsys.readouterr().out
