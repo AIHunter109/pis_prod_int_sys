@@ -1,5 +1,8 @@
 import importlib.util
+import json
 from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -154,3 +157,193 @@ def test_disabled_workstation_maps_inactive_and_item_code_maps_to_sku():
         "item_name": "Widget",
         "item_code": "SKU-1",
     }) == {"id": "ITEM-1", "name": "Widget", "sku": "SKU-1"}
+
+
+def test_erp_headers_support_api_credentials_and_webhook_token(monkeypatch):
+    monkeypatch.setenv("MES_API_KEY", "api-key")
+    monkeypatch.setenv("MES_API_SECRET", "api-secret")
+    monkeypatch.delenv("ERPNEXT_WEBHOOK_TOKEN", raising=False)
+    assert erpnext_aps_sync.erp_headers() == {
+        "Authorization": "token api-key:api-secret"
+    }
+
+    monkeypatch.delenv("MES_API_KEY")
+    monkeypatch.delenv("MES_API_SECRET")
+    monkeypatch.setenv("ERPNEXT_WEBHOOK_TOKEN", "fallback-key:fallback-secret")
+    assert erpnext_aps_sync.erp_headers() == {
+        "Authorization": "token fallback-key:fallback-secret"
+    }
+
+
+def test_erp_get_json_encodes_structured_query_parameters(monkeypatch):
+    monkeypatch.setenv("MES_API_KEY", "key")
+    monkeypatch.setenv("MES_API_SECRET", "secret")
+    with patch.object(erpnext_aps_sync, "_get_json", return_value={"data": []}) as get_json:
+        erpnext_aps_sync._erp_get(
+            "http://erp.local/",
+            "/api/resource/Work Order",
+            {"fields": ["name", "modified"], "filters": [["modified", ">", "2026-12-01"]]},
+        )
+    url = get_json.call_args.args[0]
+    query = parse_qs(urlparse(url).query)
+    assert json.loads(query["fields"][0]) == ["name", "modified"]
+    assert json.loads(query["filters"][0]) == [["modified", ">", "2026-12-01"]]
+    assert get_json.call_args.kwargs["headers"] == {
+        "Authorization": "token key:secret"
+    }
+
+
+def test_site_timezone_uses_erpnext_setting_then_mes_tz_fallback(monkeypatch):
+    with patch.object(
+        erpnext_aps_sync,
+        "_erp_get",
+        return_value={"data": {"time_zone": "Asia/Tokyo"}},
+    ):
+        assert erpnext_aps_sync.site_timezone("http://erp.local").key == "Asia/Tokyo"
+
+    monkeypatch.setenv("MES_TZ", "Asia/Kuala_Lumpur")
+    with patch.object(erpnext_aps_sync, "_erp_get", side_effect=RuntimeError("offline")):
+        with pytest.warns(RuntimeWarning, match="using MES_TZ"):
+            assert erpnext_aps_sync.site_timezone("http://erp.local").key == "Asia/Kuala_Lumpur"
+
+
+def test_list_work_orders_paginates_and_preserves_since_filter():
+    page_one = [{"name": f"WO-{index}", "modified": "2026-12-01 00:00:00"} for index in range(100)]
+    page_two = [{"name": "WO-100", "modified": "2026-12-02 00:00:00"}]
+    with patch.object(
+        erpnext_aps_sync,
+        "_erp_get",
+        side_effect=[{"data": page_one}, {"data": page_two}],
+    ) as erp_get:
+        rows = erpnext_aps_sync.list_work_orders("http://erp.local", "2026-12-01T00:00:00Z")
+    assert len(rows) == 101
+    assert erp_get.call_args_list[0].args[2] == {
+        "fields": erpnext_aps_sync.WORK_ORDER_FIELDS,
+        "limit_page_length": 100,
+        "limit_start": 0,
+        "filters": [["modified", ">", "2026-12-01T00:00:00Z"]],
+        "order_by": "modified asc",
+    }
+    assert erp_get.call_args_list[1].args[2]["limit_start"] == 100
+
+
+def test_pull_all_maps_in_foreign_key_order_and_tracks_raw_cursor():
+    listed_work_orders = [
+        {"name": "WO-1", "modified": "2026-12-01 00:00:00.000000"},
+        {"name": "WO-2", "modified": "2026-12-02 00:00:00.000000"},
+    ]
+    details = {
+            "WO-1": work_order(
+                name="WO-1",
+                operations=[
+                    {"sequence_id": 1, "time_in_mins": 15, "workstation": "WS-1", "status": "Pending"},
+                    {"sequence_id": 2, "time_in_mins": 30, "workstation": "WS-1", "status": "Pending"},
+                ],
+            ),
+            "WO-2": work_order(
+                name="WO-2",
+                operations=[{"sequence_id": 1, "time_in_mins": 10, "status": "Pending"}],
+            ),
+        }
+    warnings = []
+    metadata = {}
+    with (
+        patch.object(erpnext_aps_sync, "list_work_orders", return_value=listed_work_orders),
+        patch.object(erpnext_aps_sync, "list_workstations", return_value=[
+            {"name": "WS-1", "workstation_name": "Assembly", "disabled": 0}
+        ]),
+        patch.object(erpnext_aps_sync, "list_items", return_value=[
+            {"name": "ITEM-1", "item_name": "Widget", "item_code": "SKU-1"}
+        ]),
+        patch.object(erpnext_aps_sync, "site_timezone", return_value=TZ),
+        patch.object(erpnext_aps_sync, "get_work_order", side_effect=lambda _base, name: details[name]),
+    ):
+        tables = erpnext_aps_sync.pull_all(
+            "http://erp.local",
+            warnings=warnings,
+            metadata=metadata,
+        )
+    assert list(tables) == [
+        "resources",
+        "items",
+        "work_orders",
+        "operations",
+        "operation_dependencies",
+    ]
+    assert len(tables["work_orders"]) == 2
+    assert len(tables["operations"]) == 3
+    assert tables["operation_dependencies"] == [{
+        "upstream_op_id": "WO-1-1",
+        "downstream_op_id": "WO-1-2",
+    }]
+    assert metadata["max_modified"] == "2026-12-02 00:00:00.000000"
+    assert warnings == []
+
+
+def test_fetch_aps_indexes_rows_by_id():
+    with patch.object(
+        erpnext_aps_sync,
+        "_get_json",
+        return_value={"count": 1, "data": [{"id": "WO-1", "quantity_to_make": 5}]},
+    ) as get_json:
+        rows = erpnext_aps_sync.fetch_aps("http://aps.local/", "work_orders")
+    assert rows == {"WO-1": {"id": "WO-1", "quantity_to_make": 5}}
+    assert get_json.call_args.args[0] == "http://aps.local/api/v1/work_orders"
+
+
+def test_diff_table_normalizes_numeric_and_boolean_api_values():
+    desired = [
+        {"id": "WO-1", "quantity_to_make": 40, "status": "Approved"},
+        {"id": "OP-1", "duration_minutes": 600, "is_active": False},
+        {"id": "NEW", "quantity_to_make": 1},
+    ]
+    current = {
+        "WO-1": {"id": "WO-1", "quantity_to_make": "40", "status": "Approved"},
+        "OP-1": {"id": "OP-1", "duration_minutes": "599", "is_active": 0},
+    }
+    result = erpnext_aps_sync.diff_table(desired, current)
+    assert result == {
+        "new": [{"id": "NEW", "quantity_to_make": 1}],
+        "changed": [("OP-1", {"duration_minutes": ("599", 600)})],
+        "unchanged": 1,
+    }
+
+
+def test_dry_run_never_writes_state_and_apply_is_reserved(tmp_path, capsys):
+    state_path = tmp_path / "state.json"
+    empty_tables = {table: [] for table in erpnext_aps_sync.TABLE_ORDER}
+    with (
+        patch.object(
+            erpnext_aps_sync,
+            "pull_all",
+            return_value=empty_tables,
+        ),
+        patch.object(erpnext_aps_sync, "fetch_aps", return_value={}),
+    ):
+        assert erpnext_aps_sync.main([
+            "--dry-run",
+            "--mes-url", "http://erp.local",
+            "--aps-url", "http://aps.local",
+            "--state", str(state_path),
+        ]) == 0
+        assert not state_path.exists()
+        assert erpnext_aps_sync.main(["--apply"]) == 1
+    assert "not available until the Phase 3" in capsys.readouterr().err
+
+
+def test_dependency_rows_use_composite_keys_for_fetch_and_diff():
+    payload = {"count": 2, "data": [
+        {"upstream_op_id": "WO-1-1", "downstream_op_id": "WO-1-2"},
+        {"upstream_op_id": "WO-1-2", "downstream_op_id": "WO-1-3"},
+    ]}
+    with patch.object(erpnext_aps_sync, "_get_json", return_value=payload):
+        rows = erpnext_aps_sync.fetch_aps("http://aps.local", "operation_dependencies")
+    desired = [
+        {"upstream_op_id": "WO-1-1", "downstream_op_id": "WO-1-2"},
+        {"upstream_op_id": "WO-1-2", "downstream_op_id": "WO-1-3"},
+        {"upstream_op_id": "WO-2-1", "downstream_op_id": "WO-2-2"},
+    ]
+    result = erpnext_aps_sync.diff_table(desired, rows, table="operation_dependencies")
+    assert len(result["new"]) == 1
+    assert result["changed"] == []
+    assert result["unchanged"] == 2
