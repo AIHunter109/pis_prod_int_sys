@@ -82,7 +82,13 @@ Windows parity polish, docs/test finish.
 
 ## Deferred backlog ⏸
 
-### ERPNext → APS data bridge (deferred 2026-12-28, "leave for later")
+### ERPNext → APS data bridge (planned — see `erpnext-aps-data-bridge-plan.md`)
+
+> **2026-12-28 update:** planning started; the full design record lives in
+> **`erpnext-aps-data-bridge-plan.md`** (mapping, phases, risks, open
+> questions). Provisional decision: **Shape A (pull-sync adapter writing via
+> the APS CRUD REST routes)** for v1, Shape B (PIS-mediated push) as a later
+> evolution — see §3 of the plan for why this revises the earlier lean.
 
 Today APS has **no ERPNext connection**: the backend is pure PostgreSQL
 (`adapters/db` only) and its `aps.*` tables are populated from mock seed SQL
