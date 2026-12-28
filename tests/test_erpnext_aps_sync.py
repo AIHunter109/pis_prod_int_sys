@@ -309,27 +309,151 @@ def test_diff_table_normalizes_numeric_and_boolean_api_values():
     }
 
 
-def test_dry_run_never_writes_state_and_apply_is_reserved(tmp_path, capsys):
+def test_dry_run_is_default_and_never_writes(tmp_path):
     state_path = tmp_path / "state.json"
     empty_tables = {table: [] for table in erpnext_aps_sync.TABLE_ORDER}
     with (
-        patch.object(
-            erpnext_aps_sync,
-            "pull_all",
-            return_value=empty_tables,
-        ),
+        patch.object(erpnext_aps_sync, "pull_all", return_value=empty_tables),
         patch.object(erpnext_aps_sync, "fetch_aps", return_value={}),
+        patch.object(erpnext_aps_sync, "apply_table") as apply_table,
     ):
         assert erpnext_aps_sync.main([
-            "--dry-run",
             "--mes-url", "http://erp.local",
             "--aps-url", "http://aps.local",
             "--state", str(state_path),
         ]) == 0
         assert not state_path.exists()
-        assert erpnext_aps_sync.main(["--apply"]) == 1
-    assert "not available until the Phase 3" in capsys.readouterr().err
+        apply_table.assert_not_called()
 
+
+def test_apply_posts_new_rows_and_puts_only_changed_fields(tmp_path):
+    state_path = tmp_path / "state.json"
+    desired = {table: [] for table in erpnext_aps_sync.TABLE_ORDER}
+    desired["work_orders"] = [
+        {"id": "WO-1", "target_item_id": "ITEM-1", "quantity_to_make": 40,
+         "due_date": "2026-12-01T22:52:58", "status": "Approved"},
+        {"id": "WO-2", "target_item_id": "ITEM-1", "quantity_to_make": 25,
+         "due_date": "2026-12-01T22:52:58", "status": "Approved"},
+    ]
+    current = {"work_orders": {
+        "WO-1": {"id": "WO-1", "target_item_id": "ITEM-1", "quantity_to_make": 10,
+                 "due_date": "2026-12-01T22:52:58", "status": "Approved"},
+    }}
+    calls = []
+
+    def fake_send(method, url, body):
+        calls.append((method, url, body))
+        return {"success": True}
+
+    def fake_pull_all(base, since=None, *, warnings=None, metadata=None):
+        if metadata is not None:
+            metadata["max_modified"] = "2026-12-03 14:11:11.832466"
+        return desired
+
+    with (
+        patch.object(erpnext_aps_sync, "pull_all", side_effect=fake_pull_all),
+        patch.object(erpnext_aps_sync, "fetch_aps",
+                     side_effect=lambda _base, table: current.get(table, {})),
+        patch.object(erpnext_aps_sync, "_send_json", side_effect=fake_send),
+    ):
+        assert erpnext_aps_sync.main([
+            "--apply",
+            "--tables", "work_orders",
+            "--mes-url", "http://erp.local",
+            "--aps-url", "http://aps.local",
+            "--state", str(state_path),
+        ]) == 0
+
+    assert calls == [
+        ("POST", "http://aps.local/api/v1/work_orders", desired["work_orders"][1]),
+        ("PUT", "http://aps.local/api/v1/work_orders?id_value=WO-1",
+         {"quantity_to_make": 40}),
+    ]
+    assert not state_path.exists()  # partial --tables run never advances the cursor
+
+
+def test_apply_creates_rows_and_advances_cursor_only_after_full_run(tmp_path):
+    state_path = tmp_path / "state.json"
+    desired = {table: [] for table in erpnext_aps_sync.TABLE_ORDER}
+    desired["resources"] = [{"id": "P1-GKA-01", "name": "P1-GKA-01",
+                             "resource_type": "Machine", "is_active": True}]
+    desired["operation_dependencies"] = [
+        {"upstream_op_id": "WO-1-1", "downstream_op_id": "WO-1-2"},
+    ]
+    calls = []
+
+    def fake_send(method, url, body):
+        calls.append((method, url, body))
+        return {"success": True}
+
+    def fake_pull_all(base, since=None, *, warnings=None, metadata=None):
+        if metadata is not None:
+            metadata["max_modified"] = "2026-12-03 14:11:11.832466"
+        return desired
+
+    with (
+        patch.object(erpnext_aps_sync, "pull_all", side_effect=fake_pull_all),
+        patch.object(erpnext_aps_sync, "fetch_aps", return_value={}),
+        patch.object(erpnext_aps_sync, "_send_json", side_effect=fake_send),
+    ):
+        assert erpnext_aps_sync.main([
+            "--apply",
+            "--mes-url", "http://erp.local",
+            "--aps-url", "http://aps.local",
+            "--state", str(state_path),
+        ]) == 0
+
+    assert calls == [
+        ("POST", "http://aps.local/api/v1/resources", desired["resources"][0]),
+        ("POST", "http://aps.local/api/v1/operation_dependencies",
+         desired["operation_dependencies"][0]),
+    ]
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["modified"] == "2026-12-03 14:11:11.832466"
+    assert state["updated_at"].endswith("Z")
+
+
+def test_apply_failure_aborts_and_keeps_cursor_unchanged(tmp_path, capsys):
+    state_path = tmp_path / "state.json"
+    empty_tables = {table: [] for table in erpnext_aps_sync.TABLE_ORDER}
+
+    def fake_pull_all(base, since=None, *, warnings=None, metadata=None):
+        if metadata is not None:
+            metadata["max_modified"] = "2026-12-03 14:11:11.832466"
+        return empty_tables
+
+    with (
+        patch.object(erpnext_aps_sync, "pull_all", side_effect=fake_pull_all),
+        patch.object(erpnext_aps_sync, "fetch_aps", return_value={}),
+        patch.object(erpnext_aps_sync, "apply_table",
+                     side_effect=RuntimeError("APS exploded")),
+    ):
+        assert erpnext_aps_sync.main([
+            "--apply",
+            "--mes-url", "http://erp.local",
+            "--aps-url", "http://aps.local",
+            "--state", str(state_path),
+        ]) == 1
+    assert not state_path.exists()
+    assert "ERPNext APS sync failed: APS exploded" in capsys.readouterr().err
+
+
+def test_apply_table_aborts_when_aps_rejects_row():
+    with patch.object(erpnext_aps_sync, "_send_json", return_value={"success": False}):
+        with pytest.raises(RuntimeError, match="APS rejected new work_orders row"):
+            erpnext_aps_sync.apply_table(
+                "http://aps.local", "work_orders",
+                {"new": [{"id": "WO-1", "status": "Draft"}], "changed": [], "unchanged": 0},
+            )
+
+
+def test_apply_table_refuses_in_place_update_of_dependency_rows():
+    with pytest.raises(RuntimeError, match="cannot be updated in place"):
+        erpnext_aps_sync.apply_table(
+            "http://aps.local",
+            "operation_dependencies",
+            {"new": [], "changed": [("A|B", {"upstream_op_id": ("A", "B")})], "unchanged": 0},
+        )
 
 def test_dependency_rows_use_composite_keys_for_fetch_and_diff():
     payload = {"count": 2, "data": [
