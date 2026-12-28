@@ -47,6 +47,15 @@ MES extras (opt-in, phase 3):
 scheduling stays manual (see README). `--with-erpsim` only reports erpsim
 readiness (files + ERPSIM_HOME) and changes nothing - erpsim itself is
 deferred by the 2026-12-28 scope decision.
+
+ERPNext -> APS sync (opt-in, phase 4):
+
+    ./install.sh --verify-only --with-aps-sync
+
+`--with-aps-sync` runs aps/tools/erpnext_aps_sync.py with --dry-run only
+(reads the ERPNext site and the APS tables, prints the diff, writes
+nothing). Uses MES_BASE_URL + APS_HTTP_PORT from the root .env; applying
+changes (`--apply`) stays manual - see README "ERPNext -> APS sync".
 """
 
 from __future__ import annotations
@@ -1396,6 +1405,104 @@ def verify_mes_oee(root: Path, env: dict[str, str], log: Logger) -> None:
                    "that mes_oee has data for the last day.")
 
 
+APS_SYNC_REL = Path("aps") / "tools" / "erpnext_aps_sync.py"
+
+
+def aps_sync_child_env(env: dict[str, str],
+                       base: dict[str, str] | None = None) -> dict[str, str] | None:
+    """Child env for a read-only APS-sync dry-run, or None without MES_BASE_URL.
+
+    APS_BASE_URL points at the host APS proxy port (APS_HTTP_PORT). Credentials
+    follow the OEE-relay rule: MES_API_KEY/MES_API_SECRET when set, otherwise
+    the ERPNext webhook pair ("key:secret") for the same integration user.
+    """
+    mes_base = (env.get("MES_BASE_URL") or "").strip()
+    if not mes_base:
+        return None
+    aps_port = env.get("APS_HTTP_PORT") or DEFAULTS["APS_HTTP_PORT"]
+    child_env = dict(os.environ if base is None else base)
+    child_env.update({
+        "MES_BASE_URL": mes_base,
+        "APS_BASE_URL": f"http://localhost:{aps_port}",
+    })
+    for key in ("MES_API_KEY", "MES_API_SECRET", "MES_TZ", "SYNC_TIMEOUT"):
+        value = (env.get(key) or "").strip()
+        if value:
+            child_env[key] = value
+    if not (child_env.get("MES_API_KEY") and child_env.get("MES_API_SECRET")):
+        wkey, _, wsecret = (env.get("ERPNEXT_WEBHOOK_TOKEN") or "").partition(":")
+        if wkey and wsecret:
+            child_env["MES_API_KEY"] = wkey
+            child_env["MES_API_SECRET"] = wsecret
+    return child_env
+
+
+def summarize_aps_sync_dry_run(stdout: str) -> str:
+    """One-line summary of the sync tool's --dry-run output (pure, for logs).
+
+    Diff lines look like 'work_orders: 19 new | 0 changed | 0 unchanged'.
+    """
+    parts: list[str] = []
+    for line in (stdout or "").splitlines():
+        label, sep, rest = line.strip().partition(": ")
+        counts = [part.split() for part in rest.split(" | ")]
+        if (sep and len(counts) == 3 and len(counts[0]) == 2
+                and len(counts[1]) == 2 and counts[0][1] == "new"
+                and counts[1][1] == "changed"):
+            parts.append(f"{label} {counts[0][0]} new/{counts[1][0]} changed")
+    if parts:
+        return "; ".join(parts)
+    first = next((ln.strip() for ln in (stdout or "").splitlines() if ln.strip()), "")
+    return first[:160] if first else "empty output"
+
+
+def verify_aps_sync(root: Path, env: dict[str, str], log: Logger) -> None:
+    """Read-only live check of the ERPNext -> APS sync tool configuration.
+
+    Runs aps/tools/erpnext_aps_sync.py with --dry-run over the full dataset
+    (--since 1970-01-01T00:00:00Z bypasses the incremental cursor) so the
+    report shows the true diff. Writes nothing and never advances the cursor.
+    Failures are warnings, never fatal.
+    """
+    tool = root / APS_SYNC_REL
+    if not tool.is_file():
+        log.warn(f"{APS_SYNC_REL} not found; skipping the APS sync check")
+        return
+    child_env = aps_sync_child_env(env)
+    if child_env is None:
+        log.warn("MES_BASE_URL is not set; cannot check the APS sync tool. "
+                 "Pass --mes-base-url URL or set MES_BASE_URL in the root "
+                 ".env and re-run with --with-aps-sync")
+        return
+    if not ((env.get("MES_API_KEY") or "").strip()
+            and (env.get("MES_API_SECRET") or "").strip()):
+        wkey, _, wsecret = (env.get("ERPNEXT_WEBHOOK_TOKEN") or "").partition(":")
+        if wkey and wsecret:
+            log.log("no MES_API_KEY/MES_API_SECRET set; reusing the ERPNext "
+                    "webhook credential pair for MES reads")
+    log.log(f"APS sync dry-run: diffing ERPNext {child_env['MES_BASE_URL']} "
+            f"against APS at {child_env['APS_BASE_URL']} (read-only) ...")
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(tool), "--dry-run",
+             "--since", "1970-01-01T00:00:00Z"],
+            capture_output=True, text=True, timeout=180,
+            env=child_env, cwd=str(root),
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        log.warn(f"APS sync check could not run: {exc}")
+        return
+    if proc.returncode == 0:
+        log.ok("APS sync dry-run passed: "
+               + summarize_aps_sync_dry_run(proc.stdout))
+    else:
+        detail = (proc.stderr or proc.stdout).strip().splitlines()
+        log.warn("APS sync dry-run failed (non-fatal): "
+                 + (detail[-1][:200] if detail else f"rc={proc.returncode}")
+                 + ". Check MES_BASE_URL, site API access (MES_API_KEY/"
+                   "MES_API_SECRET) and the APS proxy (APS_HTTP_PORT).")
+
+
 def erpsim_status(root: Path, erpsim_home: str) -> list[tuple[str, bool, str]]:
     """(label, ok, detail) readiness rows for the erpsim simulator (pure).
 
@@ -1488,13 +1595,20 @@ def print_summary(root: Path, env: dict[str, str], log: Logger) -> None:
                  schedule it yourself (cron/Task Scheduler) - see README
                  'MES OEE relay' for the exact command.
 """
+    aps_sync_line = ""
+    if (root / APS_SYNC_REL).is_file():
+        aps_sync_line = f"""
+  ERPNext -> APS sync  {APS_SYNC_REL}
+                 dry-run: python3 {APS_SYNC_REL} --dry-run
+                 apply:   python3 {APS_SYNC_REL} --apply (manual/cron - see README)
+"""
     log.log("")
     log.ok("install complete")
     print(f"""
   PIS API        http://localhost:{pis_port}  (docs: /docs)
   APS UI         http://localhost:{aps_port}
   PostgreSQL     localhost:{env.get('POSTGRES_PORT', DEFAULTS['POSTGRES_PORT'])} (db {env.get('POSTGRES_DB')})
-{mes_lines}
+{mes_lines}{aps_sync_line}
   PIS API token  stored in {root / '.env'} (PIS_API_TOKEN)
   Installer log  {log.log_path}
 
@@ -1519,6 +1633,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="also wire an ERPNext bench: install/refresh "
                              "pis_bridge, configure the site, set webhook "
                              "credentials and verify the receiver route")
+    parser.add_argument("--with-aps-sync", action="store_true",
+                        help="run a read-only dry-run of the ERPNext -> APS "
+                             "sync tool (aps/tools/erpnext_aps_sync.py); "
+                             "uses MES_BASE_URL and APS_HTTP_PORT from the "
+                             "root .env")
     parser.add_argument("--erpnext-bench-container", metavar="NAME",
                         help="frappe-bench docker container "
                              "(e.g. comp_demo-bench-1). Omit to auto-detect "
@@ -1604,6 +1723,8 @@ def main(argv: list[str] | None = None) -> int:
                 verify_mes_oee(root, env, log)
             if args.with_erpsim:
                 erpsim_preflight(root, log)
+            if args.with_aps_sync:
+                verify_aps_sync(root, env, log)
             return 0
 
         sync_env_files(root, env, log, dry_run=dry_run)
@@ -1618,6 +1739,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.with_erpsim:
                 log.log("--with-erpsim would print a readiness report "
                         "(preflight only)")
+            if args.with_aps_sync:
+                log.log("--with-aps-sync would run the ERPNext -> APS sync "
+                        "tool in read-only --dry-run mode")
             log.ok("--dry-run: no changes were made")
             return 0
 
@@ -1641,6 +1765,8 @@ def main(argv: list[str] | None = None) -> int:
             verify_mes_oee(root, env, log)
         if args.with_erpsim:
             erpsim_preflight(root, log)
+        if args.with_aps_sync:
+            verify_aps_sync(root, env, log)
         print_summary(root, env, log)
         return 0
     except InstallerError as exc:
