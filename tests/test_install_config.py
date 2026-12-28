@@ -406,5 +406,57 @@ class MesOeeHelperTests(unittest.TestCase):
         self.assertEqual(log.redact("has s3cr3t here"), "has <redacted> here")
 
 
+class ApsSyncHelperTests(unittest.TestCase):
+    def test_child_env_requires_mes_base_url(self):
+        self.assertIsNone(install.aps_sync_child_env({}, base={}))
+
+    def test_child_env_sets_aps_proxy_url_and_reuses_webhook_pair(self):
+        env = {
+            "MES_BASE_URL": "http://localhost:8000",
+            "APS_HTTP_PORT": "8080",
+            "ERPNEXT_WEBHOOK_TOKEN": "key:secret",
+            "MES_TZ": "",
+        }
+        child = install.aps_sync_child_env(env, base={})
+        self.assertEqual(child["MES_BASE_URL"], "http://localhost:8000")
+        self.assertEqual(child["APS_BASE_URL"], "http://localhost:8080")
+        self.assertEqual(child["MES_API_KEY"], "key")
+        self.assertEqual(child["MES_API_SECRET"], "secret")
+        self.assertNotIn("MES_TZ", child)
+
+    def test_child_env_keeps_explicit_mes_credentials(self):
+        env = {
+            "MES_BASE_URL": "http://mes:8000",
+            "MES_API_KEY": "k1",
+            "MES_API_SECRET": "s1",
+            "ERPNEXT_WEBHOOK_TOKEN": "other:pair",
+            "MES_TZ": "Asia/Kuala_Lumpur",
+        }
+        child = install.aps_sync_child_env(env, base={})
+        self.assertEqual(child["APS_BASE_URL"], "http://localhost:80")
+        self.assertEqual(child["MES_API_KEY"], "k1")
+        self.assertEqual(child["MES_API_SECRET"], "s1")
+        self.assertEqual(child["MES_TZ"], "Asia/Kuala_Lumpur")
+
+    def test_summarize_aps_sync_dry_run_counts(self):
+        stdout = (
+            "resources: 15 new | 0 changed | 0 unchanged\n"
+            "items: 64 new | 0 changed | 0 unchanged\n"
+            "work_orders: 0 new | 1 changed | 18 unchanged\n"
+            "WARNING: WO-X: cancelled Work Order skipped\n"
+        )
+        summary = install.summarize_aps_sync_dry_run(stdout)
+        self.assertEqual(
+            summary,
+            "resources 15 new/0 changed; items 64 new/0 changed; "
+            "work_orders 0 new/1 changed",
+        )
+
+    def test_summarize_aps_sync_dry_run_empty_and_garbage(self):
+        self.assertEqual(install.summarize_aps_sync_dry_run("  "), "empty output")
+        self.assertEqual(install.summarize_aps_sync_dry_run("boom\nmore"), "boom")
+        self.assertEqual(len(install.summarize_aps_sync_dry_run("x" * 400)), 160)
+
+
 if __name__ == "__main__":
     unittest.main()
