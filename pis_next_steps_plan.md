@@ -51,11 +51,12 @@ An explicit window now constrains APS baselines for key scopes such as `resource
 
 ### Completed first slice
 * **Data consistency:** advisory findings cover impossible quantities, out-of-range MES OEE, out-of-window timestamps, missing APS baselines, and unknown/inactive shifts.
-* **SPC:** deterministic threshold/control-limit, run, and trend flags are emitted with `spc_series` sample size and control-limit context.
+* **SPC:** deterministic threshold/control-limit, run, trend, 2-of-3 beyond 2-sigma, and 4-of-5 beyond 1-sigma flags are emitted with `spc_series` sample size and control-limit context.
+  * Uses deterministic defaults (`k=3`, run length 8, trend length 6); no operational tuning config has been added.
 * **Summary/freeze wiring:** flags are included in live summaries and new snapshot `summary_data`; frozen rows are not backfilled, and MES remains the sole owner of OEE.
 * **Tests/layering:** focused consistency/SPC wiring and layering tests cover these contracts.
 
-Future work: richer SPC rules/control-limit policies and operational review of advisory findings.
+Future work: additional SPC rules/policy beyond the implemented zone rules and operational review of advisory findings.
 
 ### Acceptance Criteria
 * Consistency warnings and SPC flags appear cleanly in API summary payloads while leaving MES as the sole owner of the OEE formula.
@@ -104,7 +105,7 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 
 ### Deferred, non-blocking follow-ups
 * Run the opt-in live PIS E2E suite (`PIS_E2E=1`); it has not yet been run.
-* Richer SPC rules, duplicate demo fixture cleanup, and full `erpsim` factory simulation are future work, not blockers.
+* Additional SPC rules/policy beyond the implemented zone rules, duplicate demo fixture cleanup, and full `erpsim` factory simulation are future work, not blockers.
 
 ---
 
@@ -115,4 +116,4 @@ Future work: richer SPC rules/control-limit policies and operational review of a
 3. ✅ **SPC / Control-Limit Rules** + summary/snapshot integration
 4. ✅ **Frappe Flow Agent Hardening & Multi-Shift Reporter Checks**
 5. ✅ **Backup/Restore Drill** (2026-12-23)
-6. **Future — live edge/PLC ingestion, richer SPC rules, fixture cleanup, and full `erpsim` simulation** (non-blocking)
+6. **Future — live edge/PLC ingestion, additional SPC rules/policy, fixture cleanup, and full `erpsim` simulation** (non-blocking)

@@ -31,7 +31,7 @@ The architecture doc defines 3 phases. Verdict: **Phases 1 and 2 complete; Phase
 | ERPNext ingestion of webhooks (Trace B step 3) | ✅ `pis_bridge.receive_snapshot` validates, persists, and idempotently upserts `PIS Snapshot` documents |
 | MES→PIS OEE reporting | ✅ `mes/tools/pis_oee_reporter.py` + `pis_mes_net` network wiring (erpsim bench joins) |
 | Simulators (out-of-order/disconnect/retry) | ✅ `pis/scripts/e2e_smoke.sh`, `webhook_lifecycle.py`, `replay_simulator.py`, `shift_close.py`; pytest-runnable with `PIS_E2E=1` |
-| SPC/consistency rules | ✅ Advisory consistency and SPC flags are surfaced in live summaries and new snapshot `summary_data`; `spc_series` carries the sample size and control limits used. |
+| SPC/consistency rules | ✅ Advisory consistency and SPC flags (threshold/control-limit, run/trend, 2-of-3 beyond 2-sigma, and 4-of-5 beyond 1-sigma) are surfaced in live summaries and new snapshot `summary_data`; `spc_series` carries sample size and limits. |
 
 ### Two intentional deviations (documented in the architecture doc)
 1. Doc's `engine/` "pure A/P/Q/OEE math" superseded: **MES owns the OEE formula**; PIS stores `mes_oee_pct` as a reference metric and only computes variance/Pareto.
@@ -85,7 +85,7 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 10. ~~Update `production_intelligence_system_pis_architecture_implementation_plan.md`: actual layout, MES-owns-OEE decision, tick off completed items.~~ → Architecture doc reconciled with actual `aps/` + `mes/` + `pis/` layout, MES-owns-OEE decision, phased status and intentional deviations.
 11. ~~API auth for PIS (currently open on internal network — add shared token before anything production-ish); structured logging; volume backup note.~~ → Optional `PIS_API_TOKEN` Bearer auth on `/api/v1/*` (health exempt), client updates (MES reporter and scripts; Flow tools already supported), JSON structured logging + request logs, PostgreSQL backup/restore notes in `pis/README.md`. Dev-stack auth smoke check verified: health `200`, missing token `401`, valid Bearer token `200`; live `comp_demo` was not restarted.
 
-**Status:** Workstreams A–E and the first Phase 3 consistency/SPC slice are complete. PIS tests pass (`156 passed, 4 skipped`); the opt-in live E2E suite (`PIS_E2E=1`) has not been run. The non-`comp_demo` `pisbridge` bench accepted a finalized snapshot; re-freeze was idempotent with one ERPNext row, and `comp_demo` accepted the pending `SHIFT:A` snapshot through the configured webhook.
+**Status:** Workstreams A–E and the first Phase 3 consistency/SPC slice are complete. PIS tests pass (`165 passed, 4 skipped`); the opt-in live E2E suite (`PIS_E2E=1`) has not been run. The non-`comp_demo` `pisbridge` bench accepted a finalized snapshot; re-freeze was idempotent with one ERPNext row, and `comp_demo` accepted the pending `SHIFT:A` snapshot through the configured webhook.
 
 ### Step 4 hardening and live verification (updated 2026-12-28)
 - Added Flow guidance to report non-empty `consistency_flags` and `spc_flags` as advisory findings, using matching `spc_series` limits when explaining SPC.
@@ -100,9 +100,13 @@ Commits: `mes@Main` *feat(pis-bridge): add inbound webhook receiver for finalize
 - Added `pis/scripts/edge_adapter.py`, a standard-library reference adapter that validates JSON/JSONL edge records, normalizes timestamps to explicit UTC, derives deterministic content-hash `event_id` values when absent, chunks batches to 1000, and posts only to `POST /api/v1/events` with optional bearer auth.
 - Contract tests and dry-run checks cover deterministic IDs, UTC enforcement, batch bounds, request shape, and JSON/JSONL loading; the adapter never writes to PostgreSQL directly. No real `POST /api/v1/events` has been performed yet; live ingestion is deferred, not a blocker.
 
+### SPC zone-rule slice (2026-12-28)
+- Added advisory `SPC_TWO_OF_THREE_HIGH/LOW` (at least 2 of 3 points beyond ±2 sigma) and `SPC_FOUR_OF_FIVE_HIGH/LOW` (at least 4 of 5 beyond ±1 sigma). The rules use the series center/sample sigma and appear in live summaries and newly frozen `summary_data`.
+- SPC policy continues to use deterministic defaults; no runtime tuning configuration was added. Focused summary/snapshot tests and byte-identical refreeze coverage pass.
+
 ### Deferred, non-blocking follow-ups
 - Run the opt-in live E2E suite with `PIS_E2E=1` when a suitable target is available.
-- Consider richer SPC rules, duplicate demo fixture cleanup, and a full `erpsim` factory simulation when needed; these are not blockers for the verified PIS workflow.
+- Consider additional SPC rules/policy beyond the implemented zone rules, duplicate demo fixture cleanup, and a full `erpsim` factory simulation when needed; these are not blockers for the verified PIS workflow.
 
 ### Step 5C backup/restore drill (2026-12-23)
 - Took a `pg_dump -Fc` logical backup of the live `pis-postgres` database and restored it with `pg_restore --no-owner --no-privileges --exit-on-error` into a disposable `apache/age:release_PG15_1.6.0` container started with `--network none`.
@@ -121,7 +125,7 @@ git -C mes log --oneline -1               # confirm 032e627
 # Create a repository-local PIS test venv if needed:
 python3 -m venv pis/.venv
 pis/.venv/bin/pip install -r pis/requirements.txt -r pis/requirements-dev.txt
-cd pis && .venv/bin/python -m pytest tests/ -q   # expect 156 passed, 4 skipped
+cd pis && .venv/bin/python -m pytest tests/ -q   # expect 165 passed, 4 skipped
 
 # Bring the stack up (backend :8001, postgres :5432):
 docker compose -f pis/compose.yaml up -d --build

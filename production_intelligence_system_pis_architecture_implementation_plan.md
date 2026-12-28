@@ -19,7 +19,7 @@ In an R&D-driven environment, shop-floor signals, scheduling logic, simulation f
 * **Separate PIS / R&D Repository (Encapsulating APS, MES, and PIS Analytics + PostgreSQL):**
   * **APS module (`aps/`):** Forward-looking finite-capacity planning, due dates, changeovers, and planned schedules (*"What should we make, on which machine, and when?"*).
   * **MES module (`mes/`):** Real-time/shift execution tracking, dispatch lists, downtime/defect capture, and actual timestamps (*"What is actually happening right now?"*).
-  * **Core PIS & Analytics module (`pis/`):** Plan-vs-Reality variance, loss Pareto, frozen window/shift snapshots, and future SPC/consistency rules (zero `frappe` imports). **MES owns the OEE formula**; PIS stores `mes_oee_pct` as a reference metric and never recomputes it.
+  * **Core PIS & Analytics module (`pis/`):** Plan-vs-Reality variance, loss Pareto, frozen window/shift snapshots, and advisory SPC/consistency rules (zero `frappe` imports). **MES owns the OEE formula**; PIS stores `mes_oee_pct` as a reference metric and never recomputes it.
   * **PostgreSQL Data Store:** Robust transactional persistence for schedules, execution events, normalized logs, and frozen historical/shift snapshots—with room for time-series scaling later.
   * **Dual Output Layer:**
     * **Immediate API Pulls:** On-demand, compact JSON summaries served directly to **Frappe Flow `@tool`s** when someone asks a prompt for live/immediate operational data.
@@ -167,10 +167,10 @@ pis_prod_int_sys/
 - The opt-in `PIS_E2E=1` live pytest suite has not been run.
 - Optional `PIS_API_TOKEN` Bearer auth (health exempt), structured JSON request logging, and documented PostgreSQL backup/restore.
 - Data-consistency rules: advisory flags (`pis/intelligence/consistency.py`) for impossible quantities, out-of-range MES OEE, out-of-window timestamps, execution events without an APS baseline, and unknown/inactive shifts; surfaced in live summaries and new snapshot `summary_data`. Frozen rows are never backfilled, and MES remains the sole owner of the OEE formula.
-- SPC/control-limit rules: advisory threshold/control-limit, run, and trend flags are surfaced in live summaries and new snapshot `summary_data`; `spc_series` carries sample size and the center/control limits used. MES remains the sole owner of the OEE formula.
+- SPC/control-limit rules: advisory threshold/control-limit, run, trend, 2-of-3 beyond 2-sigma, and 4-of-5 beyond 1-sigma zone flags are surfaced in live summaries and new snapshot `summary_data`; `spc_series` carries sample size, center, sigma, and control limits. MES remains the sole owner of the OEE formula.
 - Operational verification: the backup/restore drill matched schema, counts, and hashes; the `comp_demo` webhook delivered pending row #40 and the production-analyst rundown demonstrated live/provisional and frozen/confirmed disclosure.
 - Edge/PLC onboarding: `pis/scripts/edge_adapter.py` provides the HTTP-only reference producer (JSON/JSONL -> `POST /api/v1/events`) with UTC timestamp normalization, deterministic content-hash `event_id`s, and 1000-event batching. Contract tests and dry-run checks pass; no real event POST has been performed, so live adapter ingestion remains deferred.
-- Non-blocking future work: richer SPC rules, duplicate demo fixture cleanup, and a full `erpsim` factory simulation.
+- Non-blocking future work: additional SPC rules/policy beyond the implemented zone rules, duplicate demo fixture cleanup, and a full `erpsim` factory simulation.
 
 ### Intentional deviations from the original sketch
 
