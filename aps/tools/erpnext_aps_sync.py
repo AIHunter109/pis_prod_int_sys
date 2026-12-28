@@ -574,6 +574,62 @@ def diff_table(desired: list[dict], current: dict[str, dict], *, table: str = ""
             unchanged += 1
     return {"new": new, "changed": changed, "unchanged": unchanged}
 
+
+def _aps_url(aps_base: str, table: str, row_id: str | None = None) -> str:
+    url = f"{aps_base.rstrip('/')}/api/v1/{urllib.parse.quote(table, safe='')}"
+    if row_id is not None:
+        return f"{url}?{urllib.parse.urlencode({'id_value': row_id})}"
+    return url
+
+
+def _send_json(method: str, url: str, body: dict) -> dict:
+    """Send a JSON write request to the APS CRUD API; return the decoded response."""
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        method=method,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=_sync_timeout()) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:500]
+        raise RuntimeError(f"{method} {url} failed with HTTP {exc.code}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"{method} {url} failed: {exc.reason}") from exc
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{method} {url} returned invalid JSON") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError(f"{method} {url} returned JSON that is not an object")
+    return result
+
+
+def apply_table(aps_base: str, table: str, result: dict) -> dict[str, int]:
+    """POST new rows and PUT changed rows for one table; abort on first error."""
+    key_fields = TABLE_KEYS.get(table, ("id",))
+    created = 0
+    updated = 0
+    for row in result["new"]:
+        response = _send_json("POST", _aps_url(aps_base, table), row)
+        if not response.get("success"):
+            raise RuntimeError(
+                f"APS rejected new {table} row {_row_key(row, key_fields)}: {response}"
+            )
+        created += 1
+    for row_id, changes in result["changed"]:
+        if table in TABLE_KEYS:
+            raise RuntimeError(
+                f"{table} rows are keyed by {key_fields} and cannot be updated in place"
+            )
+        payload = {field: new for field, (_old, new) in changes.items()}
+        response = _send_json("PUT", _aps_url(aps_base, table, row_id), payload)
+        if not response.get("success"):
+            raise RuntimeError(f"APS rejected update of {table} {row_id!r}: {response}")
+        updated += 1
+    return {"created": created, "updated": updated}
+
+
 def _read_cursor(path: str) -> str | None:
     try:
         with open(path, encoding="utf-8") as state_file:
@@ -586,6 +642,18 @@ def _read_cursor(path: str) -> str | None:
     if cursor is not None and not isinstance(cursor, str):
         raise ValueError(f"State file {path!r} has a non-string modified cursor")
     return cursor
+
+
+def _write_cursor(path: str, cursor: str) -> None:
+    state = {
+        "modified": cursor,
+        "updated_at": dt.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as state_file:
+        json.dump(state, state_file, indent=2, sort_keys=True)
+        state_file.write("\n")
+    os.replace(tmp_path, path)
 
 
 def _parse_tables(values: list[str] | None) -> list[str]:
@@ -606,10 +674,12 @@ def _parse_tables(values: list[str] | None) -> list[str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Pull ERPNext records and preview APS changes.")
+    parser = argparse.ArgumentParser(description="Sync ERPNext records into APS.")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--dry-run", action="store_true", dest="dry_run", default=True)
-    modes.add_argument("--apply", action="store_true", help="Reserved for the Phase 3 write path.")
+    modes.add_argument("--dry-run", action="store_true", dest="dry_run", default=True,
+                       help="Preview the diff only (default; writes nothing).")
+    modes.add_argument("--apply", action="store_true",
+                       help="Write new/changed rows through the APS CRUD API.")
     parser.add_argument("--tables", nargs="+", help="Comma-separated table names or aliases.")
     parser.add_argument("--since", help="Only include Work Orders modified after this value.")
     parser.add_argument("--state", default=".aps_sync_state.json", help="Cursor state path.")
@@ -621,15 +691,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.apply:
-        print("--apply is not available until the Phase 3 write path is implemented.", file=sys.stderr)
-        return 1
     if not args.mes_url or not args.aps_url:
         print("MES URL and APS URL are required (--mes-url/--aps-url or environment variables).", file=sys.stderr)
         return 1
 
     try:
-        tables_to_diff = _parse_tables(args.tables)
+        tables = _parse_tables(args.tables)
         since = args.since if args.since is not None else _read_cursor(args.state)
         warning_list = []
         metadata = {}
@@ -639,20 +706,35 @@ def main(argv: list[str] | None = None) -> int:
             warnings=warning_list,
             metadata=metadata,
         )
-        for table in tables_to_diff:
+        results = {}
+        for table in tables:
             current = fetch_aps(args.aps_url, table)
             result = diff_table(desired_tables[table], current, table=table)
+            results[table] = result
             label = TABLE_LABELS.get(table, table)
             print(
                 f"{label}: {len(result['new'])} new | "
                 f"{len(result['changed'])} changed | {result['unchanged']} unchanged"
             )
+
+        if args.apply:
+            for table in tables:
+                label = TABLE_LABELS.get(table, table)
+                summary = apply_table(args.aps_url, table, results[table])
+                print(f"applied {label}: {summary['created']} created | {summary['updated']} updated")
+            if args.tables:
+                print("state cursor not advanced for a partial --tables run")
+            elif metadata.get("max_modified"):
+                _write_cursor(args.state, metadata["max_modified"])
+                print(f"state cursor advanced to {metadata['max_modified']}")
+
         for warning in warning_list:
             print(f"WARNING: {warning}")
         return 0
     except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
-        print(f"ERPNext APS dry-run failed: {exc}", file=sys.stderr)
+        print(f"ERPNext APS sync failed: {exc}", file=sys.stderr)
         return 1
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
