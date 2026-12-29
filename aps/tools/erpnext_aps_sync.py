@@ -43,6 +43,8 @@ OPERATION_STATUS = {
     "Completed": "Done",
 }
 
+JOB_CARD_FIELDS = ["name", "work_order", "operation_id", "workstation"]
+
 
 def _zoneinfo(timezone_name: str) -> ZoneInfo:
     try:
@@ -79,12 +81,16 @@ def _quantity(value) -> int:
     return int(number)
 
 
-def op_duration(op: dict, qty: int) -> int:
-    """Return the operation's total duration using the per-unit quantity policy."""
-    minutes_per_unit = float(op.get("time_in_mins") or 0)
-    if not math.isfinite(minutes_per_unit):
+def op_duration(op: dict) -> int:
+    """Operation duration in minutes.
+
+    ERPNext's Work Order Operation ``time_in_mins`` is already the total for
+    the Work Order quantity (BOM time per unit x qty), so use it as-is.
+    """
+    minutes = float(op.get("time_in_mins") or 0)
+    if not math.isfinite(minutes):
         raise ValueError("time_in_mins must be finite")
-    return max(1, round(minutes_per_unit * qty))
+    return max(1, round(minutes))
 
 
 def _warn(warnings: list[str], message: str) -> None:
@@ -171,16 +177,18 @@ def operation_rows(
     *,
     warnings: list[str],
     known_workstations: set[str] | None = None,
+    job_card_workstations: dict[str, str] | None = None,
 ) -> list[dict]:
-    """Map Work Order child operations; unknown workstation names are unassigned."""
+    """Map Work Order child operations.
+
+    Workstation resolution: the operation row's own ``workstation`` when set,
+    otherwise the linked Job Card's workstation (child row ``name`` == Job
+    Card ``operation_id``). Unknown workstations stay unassigned with a
+    warning.
+    """
     name = wo.get("name")
     if not name:
         _warn(warnings, "Operations for Work Order without a name skipped")
-        return []
-    try:
-        quantity = _quantity(wo.get("qty"))
-    except ValueError as exc:
-        _warn(warnings, f"{name}: {exc}; operations skipped")
         return []
 
     rows = []
@@ -196,7 +204,7 @@ def operation_rows(
 
         operation_id = f"{name}-{sequence}"
         try:
-            duration = op_duration(operation, quantity)
+            duration = op_duration(operation)
         except (TypeError, ValueError, OverflowError):
             duration = 1
             _warn(warnings, f"{operation_id}: invalid time_in_mins; using minimum 1 minute")
@@ -207,7 +215,10 @@ def operation_rows(
             status = "Draft"
             _warn(warnings, f"{operation_id}: unknown operation status {raw_status!r}; using Draft")
 
-        workstation = operation.get("workstation")
+        row_name = operation.get("name")
+        workstation = operation.get("workstation") or (
+            (job_card_workstations or {}).get(row_name) if row_name else None
+        )
         resource_id = workstation
         if workstation and known_workstations is not None and workstation not in known_workstations:
             resource_id = None
@@ -459,6 +470,22 @@ def list_workstations(base: str) -> list[dict]:
     return _resource_list(base, "Workstation", WORKSTATION_FIELDS)
 
 
+def list_job_cards(base: str) -> list[dict]:
+    return _resource_list(base, "Job Card", JOB_CARD_FIELDS)
+
+
+def job_card_workstations(job_cards: list[dict]) -> dict[str, dict[str, str]]:
+    """Index Job Card assignments as work_order -> {operation_id: workstation}."""
+    index: dict[str, dict[str, str]] = {}
+    for card in job_cards:
+        work_order = card.get("work_order")
+        operation_id = card.get("operation_id")
+        workstation = card.get("workstation")
+        if work_order and operation_id and workstation:
+            index.setdefault(work_order, {})[operation_id] = workstation
+    return index
+
+
 def list_items(base: str) -> list[dict]:
     return _resource_list(base, "Item", ITEM_FIELDS)
 
@@ -480,6 +507,13 @@ def pull_all(
     )
     workstations = list_workstations(base)
     items = list_items(base)
+    try:
+        job_cards = list_job_cards(base)
+    except (RuntimeError, TypeError, ValueError) as exc:
+        job_cards = []
+        _warn(warnings, f"Job Card pull failed ({exc}); "
+                        "falling back to Work Order operation workstation fields")
+    card_workstations = job_card_workstations(job_cards)
     known_workstations = {row["name"] for row in workstations if row.get("name")}
     tz = site_timezone(base)
 
@@ -504,6 +538,7 @@ def pull_all(
             detail,
             warnings=warnings,
             known_workstations=known_workstations,
+            job_card_workstations=card_workstations.get(name),
         )
         tables["work_orders"].append(mapped_work_order)
         tables["operations"].extend(mapped_operations)
