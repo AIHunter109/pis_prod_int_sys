@@ -37,6 +37,19 @@ webhook API credential, points PIS at the receiver and verifies the route.
 `--erpnext-bench-container` may be omitted when exactly one bench container
 is attached to `pis_mes_net`.
 
+ERPNext on another device (opt-in):
+
+    ./install.sh --remote-erpnext-url http://192.168.1.50:8000 \
+        [--remote-erpnext-token <api_key>:<api_secret>] [--remote-lan-ip IP]
+
+Use this when ERPNext runs on a different machine (there is no local bench
+to wire): the installer points PIS at that site's pis_bridge receiver
+(ERPNEXT_WEBHOOK_URL / ERPNEXT_WEBHOOK_TOKEN in the root .env), probes the
+receiver from inside pis-backend (never fatal - the remote device may not be
+wired yet), and prints the exact commands to run on the ERPNext device
+(copy/install pis_bridge, point the site at this host, generate the webhook
+credential). Mutually exclusive with --with-erpnext.
+
 MES extras (opt-in, phase 3):
 
     ./install.sh --with-mes-oee --mes-base-url http://localhost:8000
@@ -703,6 +716,39 @@ def webhook_url_for(mode: str, host: str, port: int) -> str:
     return f"http://{host}:{port}{WEBHOOK_PATH}"
 
 
+def remote_receiver_url(base_url: str) -> str:
+    """Normalise a remote ERPNext base URL and append the receiver path.
+
+    Raises InstallerError on an empty or non-http(s) value.
+    """
+    url = (base_url or "").strip().rstrip("/")
+    if not url:
+        raise InstallerError("--remote-erpnext-url must not be empty")
+    if not url.startswith(("http://", "https://")):
+        raise InstallerError(
+            "--remote-erpnext-url must be an absolute http(s) URL of the "
+            "ERPNext site, e.g. http://192.168.1.50:8000"
+        )
+    return url + WEBHOOK_PATH
+
+
+def detect_lan_ip() -> str | None:
+    """Best-effort IPv4 address that peers on the LAN would use for us.
+
+    Uses the UDP-connect trick (no packet is actually sent); returns None
+    when no route can be determined.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    return ip or None
+
+
 def parse_generate_keys_output(text: str) -> dict[str, str]:
     """Parse `bench execute ... generate_keys` output into {api_key, api_secret}.
 
@@ -1254,6 +1300,121 @@ def _verify_webhook_route(env: dict[str, str], log: Logger) -> None:
         )
 
 
+def wire_remote_erpnext(args, env: dict[str, str], log: Logger,
+                        *, dry_run: bool) -> dict[str, str]:
+    """Point the local PIS stack at an ERPNext site on another device.
+
+    There is no local bench to configure here: this only sets the webhook
+    target (ERPNEXT_WEBHOOK_URL / ERPNEXT_WEBHOOK_TOKEN) in the env dict -
+    the caller persists it via sync_env_files. Returns the updated env.
+    """
+    env = dict(env)
+    receiver = remote_receiver_url(args.remote_erpnext_url)
+    token = (args.remote_erpnext_token
+             or env.get("ERPNEXT_WEBHOOK_TOKEN") or "").strip()
+
+    env["ERPNEXT_WEBHOOK_URL"] = receiver
+    if token:
+        env["ERPNEXT_WEBHOOK_TOKEN"] = token
+
+    if dry_run:
+        log.log(f"would set ERPNEXT_WEBHOOK_URL={receiver} in the root .env")
+        if token:
+            log.log("ERPNEXT_WEBHOOK_TOKEN: keeping the supplied/existing "
+                    "credential")
+        else:
+            log.log("ERPNEXT_WEBHOOK_TOKEN would stay empty: pass "
+                    "--remote-erpnext-token <api_key>:<api_secret> (or fill "
+                    "it into the root .env after generating keys on the "
+                    "ERPNext site) and re-run")
+        log.log("would print the ERPNext-device wiring commands at the end")
+        return env
+
+    log.ok(f"PIS -> remote receiver: {receiver}")
+    if token:
+        log.ok("ERPNEXT_WEBHOOK_TOKEN set (supplied or already in .env)")
+    else:
+        log.warn(
+            "no webhook credential for the remote site yet. Generate API "
+            "keys there (commands printed at the end), put the pair into "
+            "the root .env as ERPNEXT_WEBHOOK_TOKEN=<api_key>:<api_secret>, "
+            "and re-run the installer."
+        )
+    return env
+
+
+def _probe_remote_receiver(env: dict[str, str], log: Logger) -> None:
+    """Best-effort probe of the remote receiver; never fails the install."""
+    url = env.get("ERPNEXT_WEBHOOK_URL") or ""
+    token = env.get("ERPNEXT_WEBHOOK_TOKEN") or ""
+    if not url:
+        return
+    if not token:
+        log.warn("remote receiver probe skipped: ERPNEXT_WEBHOOK_TOKEN is "
+                 "empty (set it once keys are generated on the ERPNext site)")
+        return
+    try:
+        unauth, auth = probe_webhook_receiver(url, token, log)
+    except InstallerError as exc:
+        log.warn(f"could not probe the remote receiver: {exc}")
+        return
+    verdict = classify_webhook_probe(unauth, auth)
+    if verdict == "ok":
+        log.ok(f"remote receiver verified: {url} "
+               "(unauthenticated request rejected, credential accepted)")
+    elif verdict == "bad-token":
+        log.warn("remote receiver rejected the token (401/403). Regenerate "
+                 "API keys on the ERPNext site (command printed at the end), "
+                 "set ERPNEXT_WEBHOOK_TOKEN in the root .env to "
+                 "<api_key>:<api_secret>, and re-run the installer.")
+    elif verdict == "no-route":
+        log.warn(f"receiver route not found (404) at {url}: pis_bridge is "
+                 "probably not installed on that site yet (see the "
+                 "ERPNext-device commands at the end)")
+    else:
+        log.warn(f"remote receiver not verified ({verdict}; "
+                 f"unauth={unauth}, auth={auth}). The ERPNext device may be "
+                 "off, firewalled, or not wired yet - see the commands at "
+                 "the end.")
+
+
+def remote_wiring_commands(env: dict[str, str], args) -> str:
+    """The exact commands to run on the remote ERPNext device (printed)."""
+    lan_ip = (getattr(args, "remote_lan_ip", None) or "").strip() \
+        or detect_lan_ip() or "<this-machine-LAN-IP>"
+    pis_port = env.get("PIS_API_PORT") or DEFAULTS["PIS_API_PORT"]
+    return f"""
+  ERPNext-device wiring - run these on the ERPNext machine (PowerShell):
+    # 0. variables: adjust container/site names to your bench
+    $bench = "comp_demo-bench-1"; $site = "frontend"; $benchdir = "/home/frappe/frappe-bench"
+
+    # 1. copy pis_bridge into the bench container (from the MES-x-ERPNext repo)
+    docker exec $bench mkdir -p $benchdir/apps/pis_bridge
+    docker cp .\\repos\\pis_bridge\\. "${{bench}}:$benchdir/apps/pis_bridge"
+    docker exec -u root $bench chown -R frappe:frappe $benchdir/apps/pis_bridge
+    docker exec -w $benchdir $bench env/bin/pip install -e apps/pis_bridge
+
+    # 2. install the app on the site (registers hooks, runs migrate;
+    #    skip when `bench --site $site list-apps` already shows pis_bridge)
+    docker exec -w $benchdir $bench bench --site $site install-app pis_bridge
+
+    # 3. point the site at this PIS machine
+    #    (<PIS_API_TOKEN> = the PIS_API_TOKEN value in the .env on THIS machine)
+    docker exec -w $benchdir $bench bench --site $site set-config pis_api_base_url "http://{lan_ip}:{pis_port}"
+    docker exec -w $benchdir $bench bench --site $site set-config pis_api_token "<PIS_API_TOKEN>"
+    docker exec -w $benchdir $bench bench --site $site clear-cache
+    docker restart $bench
+
+    # 4. webhook credential for PIS -> ERPNext (ROTATES that user's secret)
+    docker exec -w $benchdir $bench bench --site $site execute frappe.core.doctype.user.user.generate_keys --kwargs '{{"user": "Administrator"}}'
+    #    then on THIS machine: set ERPNEXT_WEBHOOK_TOKEN=<api_key>:<api_secret>
+    #    in the root .env and re-run the installer to verify the route.
+
+  (On the ERPNext machine, `mes/setup-all.ps1 -PisUrl http://{lan_ip}:{pis_port} -PisToken <PIS_API_TOKEN>`
+   does steps 1-3 for you; only step 4 stays manual.)
+"""
+
+
 def _container_on_network(container: str, network: str) -> bool:
     try:
         proc = run(["docker", "network", "inspect", network,
@@ -1583,7 +1744,8 @@ def sync_env_files(root: Path, env: dict[str, str], log: Logger,
             log.ok(f"{rel} up to date")
 
 
-def print_summary(root: Path, env: dict[str, str], log: Logger) -> None:
+def print_summary(root: Path, env: dict[str, str], log: Logger,
+                  *, remote_args=None) -> None:
     pis_port = env.get("PIS_API_PORT") or DEFAULTS["PIS_API_PORT"]
     aps_port = env.get("APS_HTTP_PORT") or DEFAULTS["APS_HTTP_PORT"]
     mes_lines = ""
@@ -1602,6 +1764,10 @@ def print_summary(root: Path, env: dict[str, str], log: Logger) -> None:
                  dry-run: python3 {APS_SYNC_REL} --dry-run
                  apply:   python3 {APS_SYNC_REL} --apply (manual/cron - see README)
 """
+    remote_block = ""
+    if remote_args is not None and getattr(remote_args,
+                                           "remote_erpnext_url", None):
+        remote_block = remote_wiring_commands(env, remote_args)
     log.log("")
     log.ok("install complete")
     print(f"""
@@ -1611,7 +1777,7 @@ def print_summary(root: Path, env: dict[str, str], log: Logger) -> None:
 {mes_lines}{aps_sync_line}
   PIS API token  stored in {root / '.env'} (PIS_API_TOKEN)
   Installer log  {log.log_path}
-
+{remote_block}
   Useful commands:
     ./install.sh --verify-only          re-run health checks
     docker compose -p pis ps            container status
@@ -1659,6 +1825,21 @@ def main(argv: list[str] | None = None) -> int:
                         help="restart the bench container after site-config "
                              "changes (container mode only) so running "
                              "workers pick them up immediately")
+    parser.add_argument("--remote-erpnext-url", metavar="URL",
+                        help="ERPNext base URL when ERPNext runs on ANOTHER "
+                             "device (e.g. http://192.168.1.50:8000): point "
+                             "PIS at that site's pis_bridge receiver and "
+                             "print the wiring commands for the remote "
+                             "device (mutually exclusive with "
+                             "--with-erpnext)")
+    parser.add_argument("--remote-erpnext-token", metavar="TOKEN",
+                        help="webhook credential for the remote site "
+                             "(<api_key>:<api_secret>), persisted as "
+                             "ERPNEXT_WEBHOOK_TOKEN; omit to keep the "
+                             "existing .env value")
+    parser.add_argument("--remote-lan-ip", metavar="IP",
+                        help="override the auto-detected LAN IP used in the "
+                             "printed ERPNext-device wiring commands")
     parser.add_argument("--with-mes-oee", action="store_true",
                         help="validate the MES OEE relay configuration and "
                              "run a read-only dry-run pull against the MES "
@@ -1689,6 +1870,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.with_erpnext and not args.erpnext_site:
             raise InstallerError("--with-erpnext requires --erpnext-site SITE")
+        if args.remote_erpnext_url and args.with_erpnext:
+            raise InstallerError("--remote-erpnext-url and --with-erpnext "
+                                 "are mutually exclusive: wire a local bench "
+                                 "OR a remote ERPNext device, not both")
+        if args.remote_erpnext_token and not args.remote_erpnext_url:
+            raise InstallerError("--remote-erpnext-token requires "
+                                 "--remote-erpnext-url")
+        if args.remote_lan_ip and not args.remote_erpnext_url:
+            raise InstallerError("--remote-lan-ip requires "
+                                 "--remote-erpnext-url")
+        if args.remote_erpnext_url:
+            remote_receiver_url(args.remote_erpnext_url)  # validate early
         if args.verify_only and args.with_erpnext:
             log.warn("--with-erpnext is ignored together with --verify-only")
         check_layout(root, log)
@@ -1717,8 +1910,18 @@ def main(argv: list[str] | None = None) -> int:
         check_ports(root, env, log)
         warn_legacy_volumes(log)
 
+        if args.remote_erpnext_url:
+            env = wire_remote_erpnext(args, env, log,
+                                      dry_run=dry_run or args.verify_only)
+            # keep the new webhook token covered by console redaction
+            log.secrets = [s for s in (env.get("ERPNEXT_WEBHOOK_TOKEN"),)
+                           if s] + log.secrets
+
         if args.verify_only:
             verify_stack(root, env, log)
+            if args.remote_erpnext_url:
+                _probe_remote_receiver(env, log)
+                print(remote_wiring_commands(env, args))
             if args.with_mes_oee:
                 verify_mes_oee(root, env, log)
             if args.with_erpsim:
@@ -1733,6 +1936,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.with_erpnext:
                 log.log("--with-erpnext would run after the stack is up "
                         "(bench install/config/migrate/webhook wiring)")
+            if args.remote_erpnext_url:
+                log.log("--remote-erpnext-url would persist "
+                        "ERPNEXT_WEBHOOK_URL/TOKEN, start pis-backend with "
+                        "them, and probe the receiver after verification")
             if args.with_mes_oee:
                 log.log("--with-mes-oee would validate the OEE relay and run "
                         "a read-only dry-run pull after verification")
@@ -1761,13 +1968,15 @@ def main(argv: list[str] | None = None) -> int:
         verify_stack(root, env, log)
         if args.with_erpnext:
             _verify_webhook_route(env, log)
+        if args.remote_erpnext_url:
+            _probe_remote_receiver(env, log)
         if args.with_mes_oee:
             verify_mes_oee(root, env, log)
         if args.with_erpsim:
             erpsim_preflight(root, log)
         if args.with_aps_sync:
             verify_aps_sync(root, env, log)
-        print_summary(root, env, log)
+        print_summary(root, env, log, remote_args=args)
         return 0
     except InstallerError as exc:
         log.fail(str(exc))

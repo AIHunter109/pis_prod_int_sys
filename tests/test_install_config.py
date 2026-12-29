@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -456,6 +457,78 @@ class ApsSyncHelperTests(unittest.TestCase):
         self.assertEqual(install.summarize_aps_sync_dry_run("  "), "empty output")
         self.assertEqual(install.summarize_aps_sync_dry_run("boom\nmore"), "boom")
         self.assertEqual(len(install.summarize_aps_sync_dry_run("x" * 400)), 160)
+
+
+class RemoteErpnextTests(unittest.TestCase):
+    """--remote-erpnext-url wiring (ERPNext on another device)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.log = install.Logger(Path(self.tmp.name) / "install.log")
+
+    def args(self, **kw):
+        base = dict(remote_erpnext_url="http://192.168.1.50:8000",
+                    remote_erpnext_token="", remote_lan_ip=None)
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    def test_receiver_url_appends_path_and_strips_trailing_slash(self):
+        self.assertEqual(
+            install.remote_receiver_url("http://192.168.1.50:8000/"),
+            "http://192.168.1.50:8000" + install.WEBHOOK_PATH,
+        )
+
+    def test_receiver_url_accepts_https_and_base_path(self):
+        self.assertEqual(
+            install.remote_receiver_url("  https://erp.example.com/frappe "),
+            "https://erp.example.com/frappe" + install.WEBHOOK_PATH,
+        )
+
+    def test_receiver_url_rejects_empty_or_schemeless(self):
+        for bad in ("", "   ", "192.168.1.50:8000", "ftp://erp:8000"):
+            with self.assertRaises(install.InstallerError):
+                install.remote_receiver_url(bad)
+
+    def test_wire_sets_url_and_supplied_token(self):
+        env = install.wire_remote_erpnext(
+            self.args(remote_erpnext_token="k:s"), {}, self.log, dry_run=False)
+        self.assertEqual(env["ERPNEXT_WEBHOOK_URL"],
+                         "http://192.168.1.50:8000" + install.WEBHOOK_PATH)
+        self.assertEqual(env["ERPNEXT_WEBHOOK_TOKEN"], "k:s")
+
+    def test_wire_keeps_existing_token_when_none_supplied(self):
+        env = install.wire_remote_erpnext(
+            self.args(), {"ERPNEXT_WEBHOOK_TOKEN": "old:pair"},
+            self.log, dry_run=False)
+        self.assertEqual(env["ERPNEXT_WEBHOOK_TOKEN"], "old:pair")
+
+    def test_wire_without_any_token_leaves_it_unset(self):
+        env = install.wire_remote_erpnext(self.args(), {}, self.log,
+                                          dry_run=False)
+        self.assertNotIn("ERPNEXT_WEBHOOK_TOKEN", env)
+        self.assertIn("ERPNEXT_WEBHOOK_URL", env)
+
+    def test_wire_dry_run_does_not_raise_and_returns_env(self):
+        env = install.wire_remote_erpnext(
+            self.args(remote_erpnext_token="k:s"), {}, self.log, dry_run=True)
+        self.assertEqual(env["ERPNEXT_WEBHOOK_URL"],
+                         "http://192.168.1.50:8000" + install.WEBHOOK_PATH)
+
+    def test_wiring_commands_contain_steps_and_no_secrets(self):
+        text = install.remote_wiring_commands(
+            {"PIS_API_PORT": "8001"},
+            self.args(remote_erpnext_token="k:s", remote_lan_ip="10.0.0.7"))
+        self.assertIn("http://10.0.0.7:8001", text)   # LAN override + port
+        self.assertIn("install-app pis_bridge", text)
+        self.assertIn("set-config pis_api_base_url", text)
+        self.assertIn("set-config pis_api_token", text)
+        self.assertIn("generate_keys", text)
+        self.assertNotIn("k:s", text)                  # never echo the token
+
+    def test_detect_lan_ip_never_raises(self):
+        ip = install.detect_lan_ip()
+        self.assertTrue(ip is None or isinstance(ip, str))
 
 
 if __name__ == "__main__":

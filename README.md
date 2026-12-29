@@ -119,6 +119,33 @@ MES-side extras (`pis_oee_reporter`, the `erpsim` simulator) are covered by
 the optional flags below; `erpsim` itself stays deferred (see
 `installer-roadmap.md`).
 
+### ERPNext on another device
+
+`--with-erpnext` assumes a bench on the same machine. When ERPNext runs on a
+different PC, use the remote flags instead (mutually exclusive):
+
+```bash
+./install.sh --remote-erpnext-url http://192.168.1.50:8000 \
+    [--remote-erpnext-token <api_key>:<api_secret>] [--remote-lan-ip IP]
+```
+
+The installer then persists `ERPNEXT_WEBHOOK_URL` (the remote site's
+`pis_bridge` receiver) and, when supplied, `ERPNEXT_WEBHOOK_TOKEN` in the root
+`.env`, brings the stack up, and probes the receiver from inside `pis-backend`
+(never fatal — the remote device may not be wired yet). At the end it prints
+the exact commands for the ERPNext machine. On that machine the same job is
+one command (cross-platform Python, idempotent, never prints tokens):
+
+```bash
+python mes/tools/pis_site_link.py --pis-url http://<this-machine-LAN-IP>:8001 \
+    --pis-token <PIS_API_TOKEN> [--rotate-webhook-keys]
+```
+
+(`mes/setup-all.ps1 -PisUrl ... -PisToken ...` calls it for the demo bench.)
+`--rotate-webhook-keys` prints a fresh `ERPNEXT_WEBHOOK_TOKEN=<api_key>:<api_secret>`
+once — paste it into the PIS machine's root `.env` and re-run the installer to
+verify the route.
+
 ## MES OEE relay (optional, phase 3)
 
 The MES owns the OEE formula (`mes_oee`); the relay

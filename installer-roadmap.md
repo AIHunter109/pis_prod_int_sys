@@ -114,6 +114,12 @@ old port (e.g. `pis_api_base_url` in ERPNext site config, MES reporter env).
 
 `mes/setup-all.ps1` remains the demo-PC entry point; folding its checks into
 the root installer is future work (Windows-only target, owner secrets).
+Cross-device wiring (2026-12-29): the installer gained
+`--remote-erpnext-url` / `--remote-erpnext-token` / `--remote-lan-ip` (PIS
+points at a remote site's receiver + prints the remote-device commands), and
+the ERPNext side is `mes/tools/pis_site_link.py` — a cross-platform,
+idempotent Python linker (container or host bench) that `setup-all.ps1`
+calls via `-PisUrl` / `-PisToken` / `-PisSite`.
 
 ---
 
