@@ -22,6 +22,17 @@ Prerequisites: Docker Engine ≥ 20.10, Docker Compose ≥ 2.20 (for `include`),
 Python ≥ 3.10 on the host.
 
 ```bash
+# 0. get the code (PIS + APS + installer are one repo)
+git clone https://github.com/AIHunter109/pis_prod_int_sys.git
+cd pis_prod_int_sys
+
+# optional but recommended: the MES repo (pis_bridge app, OEE reporter,
+# pis_site_link.py, setup-all.ps1) is a SEPARATE repository - clone it
+# into mes/ if you want the ERPNext wiring, OEE relay, or APS sync docs
+git clone https://github.com/AIHunter109/mes_x_erp.git mes
+```
+
+```bash
 ./install.sh            # install or update everything (idempotent)
 ./install.sh --check    # preflight only - changes nothing
 ./install.sh --dry-run  # print the plan - changes nothing
@@ -74,7 +85,9 @@ them manually once you are sure their data is not needed.
 
 ## ERPNext wiring (pis_bridge)
 
-Optional, idempotent wiring of an ERPNext bench (Frappe v16 + Flow):
+Optional, idempotent wiring of an ERPNext bench (Frappe v16 + Flow).
+Requires the MES repo cloned into `mes/` (the `pis_bridge` app is copied
+from `mes/repos/pis_bridge`):
 
 ```bash
 # container bench (auto-detected when exactly one bench container is on pis_mes_net)
@@ -142,6 +155,9 @@ python mes/tools/pis_site_link.py --pis-url http://<this-machine-LAN-IP>:8001 \
 ```
 
 (`mes/setup-all.ps1 -PisUrl ... -PisToken ...` calls it for the demo bench.)
+The ERPNext machine needs the MES repo (`git clone
+https://github.com/AIHunter109/mes_x_erp.git`) and Python ≥ 3.10, plus
+Docker for a container bench or a frappe-bench on PATH for a host bench.
 `--rotate-webhook-keys` prints a fresh `ERPNEXT_WEBHOOK_TOKEN=<api_key>:<api_secret>`
 once — paste it into the PIS machine's root `.env` and re-run the installer to
 verify the route.
