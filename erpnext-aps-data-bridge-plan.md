@@ -1,9 +1,12 @@
-# ERPNext → APS data bridge — plan (draft, 2026-12-28)
+# ERPNext → APS data bridge — plan & delivery record
 
-Status: **planning — architecture verified viable (2026-12-28, §10)** —
-deferred from the installer roadmap; this document is the design record
-before any code is written. Remaining decisions are listed at the bottom
-("Open questions") and need an owner's sign-off.
+Status: **shipped & verified on `comp_demo` (2026-12-29)** — Shape A
+pull-sync is implemented as `aps/tools/erpnext_aps_sync.py` (Phases 1–4,
+§11) and live-synced 15 workstations, 64 items, 19 work orders (38
+operations + 19 dependencies) into `aps.*`; APS scheduler runs 2–3 completed
+`Success` over the real data. The design below is kept as built; the
+architecture verification log is §10 and the delivery/verification log §11.
+All open questions (§8) are resolved.
 
 ## 1. Problem
 
@@ -128,7 +131,7 @@ built, not after.
 | ERPNext doctype | APS table | Mapping notes (field names verified against `comp_demo`, 2026-12-28) |
 |---|---|---|
 | Work Order | `aps.work_orders` | `name` (`MFG-WO-2026-000XX`)→`id`; `production_item`→`target_item_id`; `qty`→`quantity_to_make`; due date ← `planned_end_date` (`expected_delivery_date` is **null on all 19** WOs; see Q1); status ← Q2 |
-| Work Order `operations` child rows | `aps.operations` | `{wo}-{idx}`→`id`; `idx`/`sequence_id`→`sequence_number`; `time_in_mins`→`duration_minutes` (see Q3 for qty scaling); `workstation`→`assigned_resource_id` (only if the workstation is synced/known) |
+| Work Order `operations` child rows | `aps.operations` | `{wo}-{idx}`→`id`; `idx`/`sequence_id`→`sequence_number`; `time_in_mins`→`duration_minutes` **as-is** (already the total for the operation, not per-unit — Q3 resolved); `workstation`→`assigned_resource_id` (only if the workstation is synced/known) |
 | Operation child rows (consecutive) | `aps.operation_dependencies` | sequential chain `seq n → n+1` within each work order (v1); explicit dependencies later |
 | Workstation | `aps.resources` | `name` (`P1-GKA-01` … — same names the MES OEE API already reports)→`id`; `disabled`→`is_active`; type `Machine` |
 | Item | `aps.items` | `name`→`id`/`name`, `item_code`→`sku` |
@@ -163,6 +166,10 @@ are solver-owned and never synced, so solver results can't be clobbered.)
 Estimated effort: Phases 1–3 are one focused sitting each (the reporter and
 installer give the templates); Phase 4 is small.
 
+**Delivery status (2026-12-29): Phases 1–4 shipped** — see §11. Phase 5
+(Shape B push, materials sync, shift/holiday reconciliation) remains a
+separate planning round.
+
 - **Unauthenticated write path (pre-existing)**: the APS CRUD API has no
   auth — the APS UI depends on it and the stack assumes a trusted internal
   network. The bridge adds no new exposure (it uses the same path an APS
@@ -188,32 +195,27 @@ installer give the templates); Phase 4 is small.
 - **ERPNext load**: cursor-based pulls with `limit_page_length` and a
   ≥60 s floor between runs; the demo site is small, so this is theoretical.
 
-## 8. Open questions
-
-**Resolved by live data inspection (2026-12-28, §10) — confirm the fallback:**
+## 8. Open questions — all resolved (shipped 2026-12-29)
 
 - **Q1 — due date: resolved.** `expected_delivery_date` is null on all 19
   WOs; this Frappe version exposes `planned_start_date`/`planned_end_date`
   instead. Use `planned_end_date`, falling back to
   `planned_start_date + sum(time_in_mins)`. (`aps.work_orders.due_date` is
   `NOT NULL`, so a WO with neither date must be skipped with a warning.)
-- **Q3 — operation duration: resolved at field level.** The Work Order
-  `operations` child rows carry `time_in_mins` (e.g. 15.0) plus `hour_rate`.
-  Remaining policy choice: is `time_in_mins` per-unit (→ multiply by `qty`)
-  or per-batch (→ use as-is)? `comp_demo` data alone can't prove it;
-  recommendation: treat as **per-unit** (ERPNext convention) and confirm
-  with the MES owners.
-
-**Still open (need owner sign-off):**
-
-- **Q2 — status mapping:** proposed: `Draft`→Draft, `Submitted`→Approved,
-  `Not Started`→Approved, `In Process`→In Progress, `Completed`→Done,
-  `Cancelled`→sync as-is but log a warning. OK?
-- **Q4 — In-Progress protection:** sync everything (simple, source-of-truth)
-  or skip operations already `In Progress` in APS? Recommendation: sync
-  everything, rely on dry-run visibility.
-- **Q5 — sync trigger:** manual + documented cron for v1 (consistent with the
-  OEE relay's "installer never installs cron" rule)? Recommendation: yes.
+- **Q2 — status mapping: resolved as proposed, plus edge cases.** Shipped
+  mapping: `Draft`→Draft, `Not Started`/`Submitted`/`Stopped`→Approved,
+  `In Process`→In Progress, `Completed`→Done; `Cancelled` work orders are
+  skipped with a warning (never deleted, §5); unknown statuses map to Draft
+  with a warning.
+- **Q3 — operation duration: resolved — `time_in_mins` is already the total
+  for the operation** (ERPNext stores the batch total), so it maps directly
+  to `duration_minutes` with **no** qty scaling. The earlier per-unit
+  recommendation is superseded by the shipped behaviour.
+- **Q4 — In-Progress protection: resolved — sync everything**, relying on
+  dry-run visibility; no status exemption in v1.
+- **Q5 — sync trigger: resolved — manual runs plus the documented cron
+  example**; the installer never installs cron jobs (standing guardrail),
+  and `--with-aps-sync` only runs the read-only dry-run check.
 
 ## 9. Relation to the installer roadmap
 
@@ -244,3 +246,19 @@ code and the live `comp_demo` site before any code was written:
 The one design simplification found during verification: v1 operations come
 straight from the Work Order `operations` child table — no BOM/Operation
 doctype joins needed.
+
+## 11. Delivery & verification log (2026-12-28 → 2026-12-29)
+
+| Check | Result |
+|---|---|
+| Phase 1–3 unit tests (mapping, pull, upsert; no network) | green (root `tests/`) |
+| Live `--dry-run` full dataset | only the expected `status` re-assert drift; nothing else |
+| Live `--apply` on `comp_demo` | 15 workstations, 64 items, 19 work orders (`MFG-WO-2026-00001..00019`), 38 operations, 19 `operation_dependencies` |
+| Idempotent re-run | no-op — unchanged rows skipped, cursor stable |
+| APS scheduler on real data | runs 2 & 3 `Success`, 42 tasks each (38 real + 4 E2E); all work orders `Scheduled` |
+| Phase 4 docs & installer flag | root `README.md` section + `./install.sh --verify-only --with-aps-sync` (dry-run only) |
+| Downstream consumption | PIS `GET /api/v1/schedule/current` serves run 3; Flow `production-analyst` answers "what is scheduled?" and "why is X late?" over the bridged data (verified 2026-12-29) |
+
+Deferred follow-ups (unchanged from §5 "Out of v1 scope"): materials sync,
+shift/holiday reconciliation, `--prune-mock`/`--prune-e2e` fixture cleanup,
+Shape B push trigger.

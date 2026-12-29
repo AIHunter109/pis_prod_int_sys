@@ -188,19 +188,17 @@ Notes: ERPNext remains the source of truth for synced columns; synced rows
 coexist with any pre-existing APS rows (mock/E2E ids do not collide). Work
 Order status mapping is Draft→Draft, Not Started/Submitted/Stopped→Approved,
 In Process→In Progress, Completed→Done (Cancelled skipped). Operation
-durations scale time_in_mins by Work Order quantity. Due dates use
+durations use ERPNext `time_in_mins` as-is — it is already the total for the
+operation, not per-unit. Due dates use
 planned_end_date (converted from the site timezone to naive UTC). Set
 INCLUDE_DUE_DATES=true in the root .env to make the solver optimize
 against those deadlines. See erpnext-aps-data-bridge-plan.md for the
 design record.
-And update the "Further reading" list:
-
-```markdown
-- `erpnext-aps-data-bridge-plan.md` - ERPNext → APS sync design record (pull-sync via APS CRUD)
-- `installer-roadmap.md` - installer phase plan, deferred backlog, standing guardrails
 
 ## Further reading
 
+- `erpnext-aps-data-bridge-plan.md` - ERPNext → APS sync design record and
+  delivery log (pull-sync via APS CRUD; shipped and verified 2026-12-29)
 - `installer-roadmap.md` - installer phase plan, deferred backlog (incl. the
   ERPNext-to-APS data bridge), standing guardrails
 - `pis/README.md` - PIS API, auth, webhooks, backups, edge adapter

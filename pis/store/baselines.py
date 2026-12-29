@@ -5,6 +5,10 @@ PIS never runs the scheduler: it reads APS's decoupled output snapshot
 ``aps.scheduling_runs`` over the shared PostgreSQL) and caches it here so
 variance always has the plan that was in force, even after APS re-runs. The
 unique key ``(aps_run_id, operation_id)`` makes re-capturing a run a no-op.
+
+Reads (`select`) dedupe with ``DISTINCT ON (work_order_id, operation_id)`` keeping
+the highest ``aps_run_id``, so a frozen variance never double-counts an operation
+that appears in more than one successful run.
 """
 
 from __future__ import annotations
@@ -31,11 +35,12 @@ ON CONFLICT (aps_run_id, operation_id) DO NOTHING
 """
 
 SELECT_SQL = """
-SELECT aps_run_id, work_order_id, operation_id, resource_id, planned_qty,
+SELECT DISTINCT ON (work_order_id, operation_id)
+       aps_run_id, work_order_id, operation_id, resource_id, planned_qty,
        planned_start, planned_end, captured_at
 FROM pis.schedule_baselines
 WHERE {where}
-ORDER BY work_order_id, operation_id
+ORDER BY work_order_id, operation_id, aps_run_id DESC NULLS LAST
 """
 
 SELECT_KEYS_SQL = """

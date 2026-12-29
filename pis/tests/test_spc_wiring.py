@@ -69,6 +69,14 @@ class FakeBaselines:
         return 0
 
 
+class FakeApsSchedule:
+    def fetch_current_schedule(self, db, **kwargs):
+        return {"run": None, "tasks": []}
+
+    def fetch_latest_plan_keys(self, db):
+        return []
+
+
 class FakeEvents:
     def __init__(self, rows):
         self.rows = list(rows)
@@ -97,7 +105,7 @@ def wire(monkeypatch, *, events, stored=None):
         "shift_id": "A", "name": "A", "days_of_week": [1, 2, 3, 4, 5],
         "start_time": time(6), "end_time": time(14), "active": True,
     }])
-    monkeypatch.setattr(summary_service, "baseline_store", baselines)
+    monkeypatch.setattr(summary_service, "aps_schedule_store", FakeApsSchedule())
     monkeypatch.setattr(summary_service, "event_store", fake_events)
     monkeypatch.setattr(summary_service, "calendar_store", shifts)
     monkeypatch.setattr(snapshot_service, "baseline_store", baselines)

@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # Optional inbound API authentication; empty keeps local development open.
     pis_api_token: str = ""
 
+    # APS policy mirror: when false, APS schedules may span non-working time.
+    include_calendars: bool = False
+
     # Operations
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
 

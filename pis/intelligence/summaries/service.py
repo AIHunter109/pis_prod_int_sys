@@ -10,9 +10,11 @@ from datetime import datetime, timezone
 
 from intelligence import calendar as calendar_math
 from intelligence import variance, consistency, spc
+from intelligence.schedule import schedule_caveats, _iso_z  # or expose _iso_z publicly
 from store import calendar as calendar_store
 from store import baselines as baseline_store
 from store import events as event_store
+from store import aps_schedule as aps_schedule_store
 from store.db import Database
 
 
@@ -22,6 +24,7 @@ def build_summary(
     scope_id: str | None = None,
     window_start: datetime | None = None,
     window_end: datetime | None = None,
+    include_calendars: bool = False
 ) -> dict:
     """Schedule-vs-actual variance + MES OEE reference + downtime Pareto for a scope.
 
@@ -47,12 +50,35 @@ def build_summary(
                 window_start, window_end = resolved
     
     effective_end = window_end or datetime.now(timezone.utc)
-    baselines = baseline_store.select(db, scope_type, scope_id, window_start, window_end)
-    events = event_store.select_events(db, scope_type, scope_id, until=effective_end)
+    plan_ws = window_start if window_start and window_end else None
+    plan_we = window_end if window_start and window_end else None
+    fetched = aps_schedule_store.fetch_current_schedule(
+        db,
+        work_order_id=scope_id if scope_type == "WORK_ORDER" else None,
+        operation_id=scope_id if scope_type == "OPERATION" else None,
+        resource_id=scope_id if scope_type == "RESOURCE" else None,
+        window_start=plan_ws,
+        window_end=plan_we,
+    )
+    run = fetched["run"]
+    baselines = [
+        {
+            "aps_run_id": row["run_id"],
+            "work_order_id": row["work_order_id"],
+            "operation_id": row["operation_id"],
+            "resource_id": row["resource_id"],
+            "planned_qty": row["planned_qty"],
+            "planned_start": row["scheduled_start_time"],
+            "planned_end": row["scheduled_end_time"],
+        }
+        for row in fetched["tasks"]
+    ]
 
+    events = event_store.select_events(db, scope_type, scope_id, until=effective_end)
+    plan_keys = aps_schedule_store.fetch_latest_plan_keys(db)
     consistency_flags = consistency.check_events(
         events,
-        baselines=baseline_store.select_keys(db),
+        baselines=plan_keys,
         known_shift_ids=calendar_store.known_shift_ids(db),
     )
     spc_result = spc.evaluate_events(events)
@@ -89,6 +115,9 @@ def build_summary(
         "spc_flags": spc_result["flags"],
         "spc_flag_count": len(spc_result["flags"]),
         "spc_series": spc_result["series"],
+        "aps_run_id": run["run_id"] if run else None,
+        "aps_as_of": _iso_z(run.get("run_completed_at") or run.get("run_started_at")) if run else None,
+        "caveats": schedule_caveats(run, include_calendars),
     }
 
 

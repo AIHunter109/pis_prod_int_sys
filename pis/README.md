@@ -33,7 +33,7 @@ APS + PIS schema.
 | Table | Purpose |
 | --- | --- |
 | `pis.production_events` | Idempotent event log (`event_id` unique). MES `OEE_REPORTED`, job start/complete, downtime. Explicit timestamps: `occurred_at`, `window_start`/`window_end`, `shift_id`. |
-| `pis.schedule_baselines` | Cached APS plan (latest successful run per operation), captured on demand so variance always has a frozen reference plan. |
+| `pis.schedule_baselines` | Cached APS plan, captured on demand at freeze time. Rows are kept per APS run (`UNIQUE (aps_run_id, operation_id)`, so re-capturing a run is a no-op), but reads dedupe to the **latest successful run per operation** — variance never double-counts an operation that appears in more than one run. |
 | `pis.intelligence_snapshots` | Frozen variance snapshots per scope+window (`snapshot_key` unique), `mes_oee_pct` reference, `is_finalized` freeze flag. |
 | `pis.erpnext_webhooks` | Outbound delivery log: deterministic `event_id`, PENDING/SENT/FAILED, attempt tracking. |
 | `factory.shift_calendar` | Canonical shared shift definitions: shift ID, name, ISO weekday schedule, UTC start/end times, and active state. |
@@ -48,6 +48,7 @@ APS + PIS schema.
 | `POST /api/v1/snapshots/freeze` | Freeze one scope (`WORK_ORDER`/`OPERATION`/`RESOURCE`/`SHIFT`/`WINDOW`) over a window: captures APS baselines, computes variance, stores the MES OEE reference, sets `is_finalized`, optionally emits the webhook. Re-freezing the same scope+window updates the same snapshot; a delivered webhook is never re-sent. |
 | `GET /api/v1/snapshots` | List frozen snapshots (filter `scope_type`, `scope_id`, `is_finalized`, `limit`). |
 | `GET /api/v1/snapshots/{snapshot_key}` | One frozen snapshot with its full `summary_data`. |
+| `GET /api/v1/schedule/current` | **Live** view of the latest successful APS schedule — one deterministic run (`max(created_at) DESC, id DESC` among `run_status='Success'`; failed/in-progress runs excluded). Filters: `work_order_id`, `operation_id`, `resource_id`, `shift_id` (all optional). Returns `run_id`, `as_of`, `run_started_at`/`run_completed_at`, per-task plan rows (`work_order_id`, `operation_id`, `resource_id`, `sequence_number`, `duration_minutes`, `scheduled_start`/`scheduled_end`, `planned_qty`, `status`) and `caveats` (e.g. `aps.materials` empty, calendars disabled via `INCLUDE_CALENDARS=false`, unassigned operations). Read-only facade: never calls the APS HTTP API, never writes to APS. |
 | `GET /api/v1/summary/schedule-variance` | **Live** (non-frozen) variance for a scope: per-operation planned vs actual times/qty, status counts, downtime Pareto, MES OEE references, advisory `consistency_flags` and `spc_flags`/`spc_series` (data-quality/process findings only — never a rejection, and MES still owns OEE). SPC includes threshold/control-limit, run/trend, 2-of-3 beyond 2-sigma and 4-of-5 beyond 1-sigma zone rules. Params: one of `work_order_id`/`operation_id`/`resource_id`/`shift_id`, optional `window_start`/`window_end`. |
 | `GET /api/v1/summary/oee-reference` | Latest MES-reported OEE per resource (`resource_id` optional). `null` means MES could not calculate it — PIS never fills it in. |
 | `GET /api/v1/summary/downtime` | Downtime loss Pareto (reason → seconds + share). |
@@ -56,11 +57,14 @@ APS + PIS schema.
 These GET endpoints are plain JSON — a Frappe Flow `@tool` calls them over
 HTTP. For a number that must not move, freeze a snapshot and read it back.
 
-For `GET /api/v1/summary/schedule-variance` and snapshot freezes, when
-`window_start` and `window_end` are supplied the plan baselines are restricted
-to those whose planned interval overlaps that window for every scope
-(including `RESOURCE`, `WORK_ORDER`, and `OPERATION`). Without a window, key
-scopes cover the full cached plan for that key.
+The plan side differs between the two variance readers: live
+`GET /api/v1/summary/schedule-variance` reads APS's latest successful run
+directly (the same deterministic selection as `GET /api/v1/schedule/current`),
+while snapshot freezes compare against the cached `pis.schedule_baselines`
+(latest run per operation, see the table above). For both, supplying
+`window_start` **and** `window_end` together restricts the plan to tasks whose
+planned interval overlaps that window; a bound given on its own is ignored,
+and without a window the full plan for the scope is used.
 
 > **URL encoding:** in query strings, `+` means space. Send offsets as `Z`
 > (`window_start=2026-12-17T06:00:00Z`) or encode them (`%2B00:00`).

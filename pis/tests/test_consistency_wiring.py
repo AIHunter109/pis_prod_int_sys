@@ -64,6 +64,7 @@ def shift(shift_id="A", active=True):
 
 
 class FakeBaselines:
+    """Used by snapshot freeze tests (cached baseline store, unchanged)."""
     def __init__(self, rows):
         self.rows = list(rows)
 
@@ -104,9 +105,45 @@ class FakeCalendar:
         return {row["shift_id"] for row in self.shifts if row.get("active", True)}
 
 
+class FakeApsSchedule:
+    """Live plan source for summary tests: latest APS run shaped like store/aps_schedule."""
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.last_fetch = None
+
+    def fetch_current_schedule(self, db, **kwargs):
+        self.last_fetch = kwargs
+        return {
+            "run": {
+                "run_id": 3,
+                "run_started_at": ts(0),
+                "run_completed_at": ts(0),
+                "materials_present": True,
+            },
+            "tasks": [
+                {
+                    "run_id": 3,
+                    "work_order_id": row.get("work_order_id"),
+                    "operation_id": row.get("operation_id"),
+                    "resource_id": row.get("resource_id"),
+                    "planned_qty": row.get("planned_qty"),
+                    "scheduled_start_time": row.get("planned_start"),
+                    "scheduled_end_time": row.get("planned_end"),
+                }
+                for row in self.rows
+            ],
+        }
+
+    def fetch_latest_plan_keys(self, db):
+        return [
+            {"work_order_id": r.get("work_order_id"), "operation_id": r.get("operation_id")}
+            for r in self.rows
+        ]
+
+
 def wire_summary(monkeypatch, *, events, baselines, shifts):
     fake_events = FakeEvents(events)
-    monkeypatch.setattr(summary_service, "baseline_store", FakeBaselines(baselines))
+    monkeypatch.setattr(summary_service, "aps_schedule_store", FakeApsSchedule(baselines))
     monkeypatch.setattr(summary_service, "event_store", fake_events)
     monkeypatch.setattr(summary_service, "calendar_store", FakeCalendar(shifts))
     return fake_events

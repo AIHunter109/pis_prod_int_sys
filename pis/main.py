@@ -26,6 +26,7 @@ from logging_config import configure_logging
 from ingestion.service import ingest_events
 from intelligence.snapshots.service import freeze_and_maybe_emit, get_snapshot, list_snapshots
 from intelligence.summaries.service import build_summary, downtime_summary, oee_reference_summary
+from intelligence.schedule import build_current_schedule
 from schemas import EventBatchIn, EventBatchOut, FreezeRequest
 from store import calendar as calendar_store
 from store.db import Database, get_database
@@ -267,7 +268,10 @@ def schedule_variance(
         resolved_type, resolved_id = _resolve_scope(
             scope_type, work_order_id, operation_id, resource_id, shift_id)
         window_start, window_end = _parse_window(window_start, window_end)
-        return build_summary(db, resolved_type, resolved_id, window_start, window_end)
+        return build_summary(
+            db, resolved_type, resolved_id, window_start, window_end,
+            include_calendars=get_settings().include_calendars,
+        )
     except ValueError as exc:
         raise _bad_request(str(exc)) from exc
 
@@ -299,6 +303,34 @@ def downtime(
         raise _bad_request(str(exc)) from exc
     return downtime_summary(db, resource_id=resource_id,
                             window_start=window_start, window_end=window_end, limit=limit)
+
+
+@app.get("/api/v1/schedule/current", tags=["Summaries"],
+         summary="Latest successful APS schedule (read-only)")
+def schedule_current(
+    db: Database = Depends(get_database),
+    work_order_id: str | None = Query(default=None, max_length=50),
+    operation_id: str | None = Query(default=None, max_length=50),
+    resource_id: str | None = Query(default=None, max_length=50),
+    shift_id: str | None = Query(default=None, max_length=50),
+) -> dict:
+    """Latest deterministic successful APS run, optionally filtered.
+
+    Read-only PIS facade over APS: never calls the APS HTTP API and never
+    writes back to APS. Live/provisional (is_frozen=false); freeze a snapshot
+    if you need a locked plan.
+    """
+    try:
+        return build_current_schedule(
+            db,
+            work_order_id=work_order_id,
+            operation_id=operation_id,
+            resource_id=resource_id,
+            shift_id=shift_id,
+            include_calendars=get_settings().include_calendars,
+        )
+    except ValueError as exc:
+        raise _bad_request(str(exc)) from exc
 
 
 if __name__ == "__main__":
