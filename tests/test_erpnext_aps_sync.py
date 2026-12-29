@@ -83,10 +83,10 @@ def test_due_date_falls_back_to_start_plus_operation_durations():
     assert warnings == []
 
 
-def test_operation_duration_scales_by_work_order_quantity():
-    operation = {"time_in_mins": 15.0}
-    assert erpnext_aps_sync.op_duration(operation, 40) == 600
-    assert erpnext_aps_sync.op_duration(operation, 1) == 15
+def test_operation_duration_uses_erpnext_total_without_rescaling():
+    assert erpnext_aps_sync.op_duration({"time_in_mins": 15.0}) == 15
+    assert erpnext_aps_sync.op_duration({"time_in_mins": 400.0}) == 400
+    assert erpnext_aps_sync.op_duration({"time_in_mins": 0}) == 1
 
 
 def test_operation_ids_and_dependencies_form_sequence_chain():
@@ -126,6 +126,21 @@ def test_unknown_operation_status_defaults_to_draft_with_warning():
     )
     assert rows[0]["status"] == "Draft"
     assert any("unknown operation status 'Unexpected'" in warning for warning in warnings)
+
+
+def test_job_card_workstation_assigns_operation_row_with_none_workstation():
+    warnings = []
+    rows = erpnext_aps_sync.operation_rows(
+        work_order(operations=[
+            {"name": "row-hash-1", "sequence_id": 1, "time_in_mins": 15,
+             "workstation": None, "status": "Pending"},
+        ]),
+        warnings=warnings,
+        known_workstations={"WS-1"},
+        job_card_workstations={"row-hash-1": "WS-1"},
+    )
+    assert rows[0]["assigned_resource_id"] == "WS-1"
+    assert warnings == []
 
 
 def test_unknown_workstation_is_unassigned_with_warning():
@@ -242,7 +257,8 @@ def test_pull_all_maps_in_foreign_key_order_and_tracks_raw_cursor():
             ),
             "WO-2": work_order(
                 name="WO-2",
-                operations=[{"sequence_id": 1, "time_in_mins": 10, "status": "Pending"}],
+                operations=[{"name": "op-row-2", "sequence_id": 1,
+                             "time_in_mins": 10, "status": "Pending"}],
             ),
         }
     warnings = []
@@ -254,6 +270,10 @@ def test_pull_all_maps_in_foreign_key_order_and_tracks_raw_cursor():
         ]),
         patch.object(erpnext_aps_sync, "list_items", return_value=[
             {"name": "ITEM-1", "item_name": "Widget", "item_code": "SKU-1"}
+        ]),
+        patch.object(erpnext_aps_sync, "list_job_cards", return_value=[
+            {"name": "JC-1", "work_order": "WO-2", "operation_id": "op-row-2",
+             "workstation": "WS-1"}
         ]),
         patch.object(erpnext_aps_sync, "site_timezone", return_value=TZ),
         patch.object(erpnext_aps_sync, "get_work_order", side_effect=lambda _base, name: details[name]),
@@ -272,6 +292,11 @@ def test_pull_all_maps_in_foreign_key_order_and_tracks_raw_cursor():
     ]
     assert len(tables["work_orders"]) == 2
     assert len(tables["operations"]) == 3
+    assert {row["id"]: row["assigned_resource_id"] for row in tables["operations"]} == {
+        "WO-1-1": "WS-1",
+        "WO-1-2": "WS-1",
+        "WO-2-1": "WS-1",
+    }
     assert tables["operation_dependencies"] == [{
         "upstream_op_id": "WO-1-1",
         "downstream_op_id": "WO-1-2",
